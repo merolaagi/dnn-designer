@@ -1,5 +1,18 @@
 # Changelog
 
+## 4.46.1
+
+- **The tests run in a clean copy, away from your real setup.** The test
+  suite used to run against the project folder itself, so on your Mac it saw
+  your accounts, keys, models and benchmark history.
+  - With accounts on, the tests' requests were refused ("Sign in first"), and
+    three tests failed for that reason alone.
+  - The tests' own benchmark runs landed in your real history (the "ollama:
+    m" station runs).
+  - Now `tests/test_designer.py` copies the code into a temporary folder
+    with an empty data folder, runs there, and deletes it afterwards.
+  - `DNN_TEST_REAL=1` runs the tests in place, as before.
+
 ## 4.46.0
 
 The best ideas from n8n's Nod agent, added to Saathi.

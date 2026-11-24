@@ -20,6 +20,49 @@ from pathlib import Path
 os.environ["AGENTLAB_NO_PUSH"] = "1"          # the tests must never notify a real phone
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def _sandboxed() -> None:
+    """Run the suite in a fresh copy of the code, with an empty data folder.
+
+    Otherwise the tests would read and write your real workspace: your accounts (so requests made by the tests
+    are refused for want of a sign-in), your models and keys (so a test meant to rehearse calls your real model
+    and can wait on it), your benchmark history (so the tests' own runs land in it), your Saathi browser profile.
+    DNN_TEST_REAL=1 runs them in place, as before.
+    """
+    if os.environ.get("DNN_TEST_SANDBOX") == "1" or os.environ.get("DNN_TEST_REAL") == "1":
+        return
+    import shutil
+    import subprocess
+    import tempfile
+    try:
+        files = subprocess.run(["git", "ls-files", "-co", "--exclude-standard"], cwd=ROOT, capture_output=True,
+                               text=True, check=True).stdout.splitlines()
+    except Exception:  # noqa: BLE001 - not a git checkout: copy everything but the local folders
+        files = None
+    box = Path(tempfile.mkdtemp(prefix="dnn-tests-"))
+    app = box / "app"
+    if files:
+        for f in files:
+            src = ROOT / f
+            if src.is_file():
+                (app / f).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, app / f)
+    else:
+        shutil.copytree(ROOT, app, ignore=shutil.ignore_patterns("data", ".git", ".venv", "venv", "node_modules",
+                                                                  "agentlab", "runs", "studies", "__pycache__"))
+    env = {**os.environ, "DNN_TEST_SANDBOX": "1", "HOME": str(box / "home")}
+    (box / "home").mkdir()
+    try:
+        code = subprocess.run([sys.executable, str(app / "tests" / Path(__file__).name), *sys.argv[1:]],
+                              env=env, cwd=app).returncode
+    finally:
+        shutil.rmtree(box, ignore_errors=True)
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    _sandboxed()
 sys.path.insert(0, str(ROOT))
 
 # Running the suite with the wrong interpreter produces twenty failures that
