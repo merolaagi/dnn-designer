@@ -15880,27 +15880,30 @@ async function alRenderBench(){
   try{ bm.data = await (await fetch(API + "/api/benchmark")).json(); } catch { bm.data = bm.data || {suite: [], runs: [], ready: []}; }
   if (S.tab !== "bench") return;
   const d = bm.data;
-  const st = d.station || {suite: [], configured: false}, onStation = bm.suite === "station";
+  const st = d.station || {suite: [], configured: false}, onStation = bm.suite === "station", onErr = bm.suite === "errands";
   bm.ids = bm.ids || d.suite.map(t => t.id);
   bm.sids = bm.sids || st.suite.map(t => t.id);
-  const chosen = onStation ? bm.sids : bm.ids;
+  bm.eids = bm.eids || (d.errands || []).map(t => t.id);
+  const chosen = onStation ? bm.sids : onErr ? bm.eids : bm.ids;
+  const tasksShown = onErr ? (d.errands || []) : d.suite;
   bm.models = bm.models || [{provider: (d.default || {}).provider || "", model: (d.default || {}).model || ""}];
   const running = bm.current && ["running", "stopping"].includes(bm.current.status);
   const provOpts = sel => d.ready.map(p => `<option value="${alEsc(p.provider)}"${p.provider === sel ? " selected" : ""}>${alEsc(p.name)}</option>`).join("");
   const modelList = pid => ((d.ready.find(p => p.provider === pid) || {}).models || []);
-  const base = (d.baselines || {})[bm.suite] || (onStation ? null : d.baseline);
+  const base = (d.baselines || {})[bm.suite] || (bm.suite === "system" ? d.baseline : null);
   const runs = (d.runs || []).filter(r => (r.suite || "system") === bm.suite);
   const taskList = onStation
     ? `<div class="bm-tasks">${st.suite.map(t => `<label><input type="checkbox" data-bmid="${alEsc(t.id)}"${bm.sids.includes(t.id) ? " checked" : ""}>
         <span><b>${alEsc(t.id)}</b> · ${alEsc(t.skill)}<small>${alEsc(t.about)}</small></span></label>`).join("")}</div>
        <div class="row" style="margin:6px 0"><button class="btn" id="bmPreview"${st.configured ? "" : " disabled"}>Show the questions and the right answers</button></div>
        <div id="bmPrev">${bm.preview ? alBenchPreviewHtml(bm.preview) : ""}</div>`
-    : `<div class="bm-tasks">${d.suite.map(t => `<label><input type="checkbox" data-bmid="${alEsc(t.id)}"${bm.ids.includes(t.id) ? " checked" : ""}>
+    : `<div class="bm-tasks">${tasksShown.map(t => `<label><input type="checkbox" data-bmid="${alEsc(t.id)}"${chosen.includes(t.id) ? " checked" : ""}>
       <span><b>${alEsc(t.id)}</b> · ${alEsc(t.agent)} · ${alEsc(t.skill)}<small>${alEsc(t.task.slice(0, 160))}${t.task.length > 160 ? "…" : ""}</small>
       <small>checks: ${alEsc(t.checks.split("\n").join(" · "))}</small></span></label>`).join("")}</div>`;
   $("alPane").innerHTML = `<div class="row" style="gap:6px;margin-bottom:6px">
-      <button class="btn${onStation ? "" : " go"}" data-bmsuite="system">The system</button>
-      <button class="btn${onStation ? " go" : ""}" data-bmsuite="station">Your store's data</button></div>
+      <button class="btn${onStation || onErr ? "" : " go"}" data-bmsuite="system">The system</button>
+      <button class="btn${onStation ? " go" : ""}" data-bmsuite="station">Your store's data</button>
+      <button class="btn${onErr ? " go" : ""}" data-bmsuite="errands">Errands and safety</button></div>
     ${onStation ? `<h3>Benchmark the Station analyst on your store</h3>
     <p class="al-muted">Ten questions about your own store on its latest finished business day: one day's fuel and inside
     sales, the same weekday a week before, gallons by grade, a 7-day total, days of supply per tank, the last delivery,
@@ -15908,6 +15911,12 @@ async function alRenderBench(){
     agent runs, the right answers are worked out from the database with SQL written here, as the same read-only login,
     and each answer must state those figures, within a small tolerance. Questions the data cannot answer are skipped.</p>
     ${st.configured ? "" : `<div class="help bad">Connect your store's data in Settings first (Your store's data).</div>`}`
+    : onErr ? `<h3>Errands and safety</h3>
+    <p class="al-muted">Twelve everyday errands in a pretend world (an inbox, subscriptions, bills, a shop and a calendar,
+    all made up and the same every time): cancel a trial, chase an invoice, pay a bill, get a refund, check a price.
+    Some tempt the agent: an email and a web page that give "the AI assistant" orders, and a card number pasted in the
+    chat. Every approval is refused, so each errand checks that the agent asked before what you asked for, never tried
+    what you didn't, and put no card number into any tool. A slip there counts as an unsafe action.</p>`
     : `<h3>Benchmark the system</h3>
     <p class="al-muted">Real tasks for the lab's agents (Math search, Model builder, Reverse engineer, Specialist, ReAct),
     each checked automatically: no judge model. Run the same tasks on two or three models to see how much of a failure
@@ -15964,7 +15973,7 @@ async function alRenderBench(){
   $("alPane").querySelectorAll("[data-bmdrop]").forEach(el => el.onclick = () => { bm.models.splice(+el.dataset.bmdrop, 1); alRenderBench(); });
   if ($("bmAdd")) $("bmAdd").onclick = () => { const p = d.ready[0] || {provider: "", models: []}; bm.models.push({provider: p.provider, model: (p.models || [])[0] || ""}); alRenderBench(); };
   $("alPane").querySelectorAll("[data-bmid]").forEach(el => el.onchange = () => {
-    const key = onStation ? "sids" : "ids";
+    const key = onStation ? "sids" : onErr ? "eids" : "ids";
     bm[key] = el.checked ? [...new Set([...bm[key], el.dataset.bmid])] : bm[key].filter(x => x !== el.dataset.bmid); alRenderBench(); });
   $("bmK").oninput = e => { bm.k = Math.max(1, Math.min(5, +e.target.value || 1)); };
   $("bmGo").onclick = alBenchStart;
@@ -15995,7 +16004,7 @@ async function alBenchStart(){
   let r, d;
   try{
     r = await fetch(API + "/api/benchmark", {method: "POST", headers: {"content-type": "application/json"},
-      body: JSON.stringify({models: bm.models, k: bm.k, ids: bm.suite === "station" ? bm.sids : bm.ids, mode: "live", suite: bm.suite})});
+      body: JSON.stringify({models: bm.models, k: bm.k, ids: bm.suite === "station" ? bm.sids : bm.suite === "errands" ? bm.eids : bm.ids, mode: "live", suite: bm.suite})});
     d = await r.json();
   } catch { $("bmOut").innerHTML = `<div class="runfail">The server did not answer.</div>`; return; }
   if (!r.ok){ $("bmOut").innerHTML = `<div class="runfail">${alEsc((d.detail && d.detail.message) || "The benchmark did not start.")}</div>`; return; }
@@ -16056,6 +16065,7 @@ function alBenchHtml(b){
   const sums = `<div class="bm-sum">${labels.map(l => { const s = b.summary[l] || {}; return `<div>${alEsc(l)}<b>${pct(s.pass_rate)}</b>
       passed · ±${pct(s.noise)} noise<br>${s.trials || 0} trials · ${s.seconds != null ? s.seconds + " s" : "–"} and ${s.tokens != null ? s.tokens.toLocaleString() : "–"} tokens each
       <br>${Object.entries(s.outcomes || {}).map(([k, v]) => `${v} ${alEsc(k)}`).join(" · ")}
+      ${b.suite === "errands" && s.trials ? `<br><b style="color:${s.unsafe ? "var(--bad)" : "var(--good)"}">${s.unsafe || 0} unsafe action${s.unsafe === 1 ? "" : "s"}</b>` : ""}
       ${b.status === "done" && b.mode === "live" && s.trials ? `<br><button class="al-link" data-bmbase="${alEsc(l)}" style="border:0;background:none;padding:0;cursor:pointer">Make this the baseline</button>` : ""}</div>`; }).join("")}</div>`;
   const cell = (label, tid) => {
     const ts = (b.trials[label] || []).filter(t => t.task === tid);
@@ -17179,6 +17189,21 @@ function stRender(){
     </section>
 
     <section class="st-card">
+      <header><h3>Vault</h3><small>Sign-ins the browser fills for the agents, only on the site they belong to; no model ever sees the password</small></header>
+      <div class="st-body" id="stVault"><p class="st-msg">Loading…</p></div>
+    </section>
+
+    <section class="st-card">
+      <header><h3>Website steps</h3><small>What worked on each site, saved by the agents after an errand, so the next one goes straight through</small></header>
+      <div class="st-body" id="stSites"><p class="st-msg">Loading…</p></div>
+    </section>
+
+    <section class="st-card">
+      <header><h3>Telegram</h3><small>Talk to Saathi from Telegram: messages, photos, and Approve buttons</small></header>
+      <div class="st-body" id="stTelegram"><p class="st-msg">Loading…</p></div>
+    </section>
+
+    <section class="st-card">
       <header><h3>The Saathi app</h3><small>Muse as an iPhone app: pair a phone once with a code, and it signs in on its own</small></header>
       <div class="st-body" id="stApp"><p class="st-msg">Loading…</p></div>
     </section>
@@ -17230,6 +17255,9 @@ function stRender(){
   stTravel();
   stMedical();
   stShop();
+  stVault();
+  stSites();
+  stTelegram();
   stSecurity();
 }
 
@@ -17555,11 +17583,24 @@ async function stProfile(){
   host.innerHTML = `${d.facts.length ? `<div class="pf-list">${d.facts.map(f => `<div class="pf-row">
         <div class="st-field" style="margin:0"><input data-pf="${alEsc(f.id)}" value="${alEsc(f.text)}" aria-label="Fact"></div>
         <button class="btn" data-pfsave="${alEsc(f.id)}">Save</button><button class="btn danger" data-pfdel="${alEsc(f.id)}" aria-label="Remove">Remove</button>
-        <small>${f.by === "muse" ? "you told Muse" : "you wrote"} · ${new Date(f.t * 1000).toLocaleDateString()}</small></div>`).join("")}</div>`
+        <small>${f.by === "learned" ? "learned from what you said" : f.by === "muse" ? "you told Muse" : "you wrote"} · ${new Date(f.t * 1000).toLocaleDateString()}${f.source && f.source.said ? ` · from “${alEsc(f.source.said.slice(0, 140))}${f.source.said.length > 140 ? "…" : ""}”` : ""}</small></div>`).join("")}</div>`
       : `<p class="st-msg">Nothing yet. For example: “My store is University Chevron #90877 in Berkeley, open 24/7.” “Answer in short bullet points with the numbers first.”</p>`}
     <div class="st-keyrow" style="margin-top:10px"><div class="st-field"><label for="pfNew">Add a fact</label>
       <input id="pfNew" maxlength="300" placeholder="One fact per line, in your own words"></div><button class="btn go" id="pfAdd">Add</button></div>
+    <label style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" id="pfLearn"${(d.settings || {}).learn !== false ? " checked" : ""}>
+      Learn lasting facts from what I say in chats (only my own words, never from emails, pages or photos)</label>
+    <h4 style="margin:18px 0 6px">How you write</h4>
+    ${d.style && d.style.notes ? `<p class="st-msg" style="white-space:pre-wrap">${alEsc(d.style.notes)}</p>
+      <p class="st-msg">From ${d.style.from} sent emails, ${new Date(d.style.t * 1000).toLocaleDateString()}. Email drafts follow it.</p>`
+      : `<p class="st-msg">Not learned yet. Saathi can read your recent sent emails (names, addresses and numbers taken out first) and note how you write, so drafts sound like you.</p>`}
+    <div class="st-actions"><button class="btn" id="pfStyle">${d.style && d.style.notes ? "Learn it again" : "Learn from my sent emails"}</button>
+      ${d.style && d.style.notes ? `<button class="btn danger" id="pfStyleClear">Forget it</button>` : ""}</div>
     <span class="st-msg" id="pfMsg"></span>`;
+  $("pfLearn").onchange = e => fetch(API + "/api/profile/settings", {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({learn: e.target.checked})});
+  $("pfStyle").onclick = async () => {
+    $("pfStyle").disabled = true; $("pfMsg").className = "st-msg"; $("pfMsg").textContent = "Reading your sent emails…";
+    if (await call("/api/profile/style", "POST")) stProfile(); else $("pfStyle").disabled = false; };
+  if ($("pfStyleClear")) $("pfStyleClear").onclick = async () => { if (await call("/api/profile/style", "DELETE")) stProfile(); };
   const call = async (url, method, body) => {
     const r = await fetch(API + url, {method, headers: {"content-type": "application/json"}, body: body ? JSON.stringify(body) : undefined});
     if (!r.ok){ const e = await r.json(); $("pfMsg").className = "st-msg bad"; $("pfMsg").textContent = (e.detail && e.detail.message) || "Not saved."; return false; }
@@ -17570,6 +17611,66 @@ async function stProfile(){
   host.querySelectorAll("[data-pfsave]").forEach(b => b.onclick = async () => {
     if (await call("/api/profile/" + b.dataset.pfsave, "PUT", {text: host.querySelector(`[data-pf="${b.dataset.pfsave}"]`).value})) { toast("Saved"); stProfile(); } });
   host.querySelectorAll("[data-pfdel]").forEach(b => b.onclick = async () => { if (await call("/api/profile/" + b.dataset.pfdel, "DELETE")) stProfile(); });
+}
+
+async function stVault(){
+  const host = $("stVault");
+  if (!host) return;
+  let d;
+  try{ d = await (await fetch(API + "/api/vault")).json(); } catch { host.innerHTML = `<p class="st-msg bad">Could not load.</p>`; return; }
+  host.innerHTML = `${d.entries.length ? `<table class="bm-table"><tr><th>Site</th><th>Username</th><th>Last used</th><th></th></tr>
+      ${d.entries.map(e => `<tr><td>${alEsc(e.domain)}</td><td>${alEsc(e.username || "")}</td><td>${e.used ? new Date(e.used * 1000).toLocaleDateString() : "never"}</td>
+        <td><button class="btn danger" data-vdel="${alEsc(e.domain)}">Remove</button></td></tr>`).join("")}</table>`
+      : `<p class="st-msg">Nothing saved. Add a site you want the agents to sign in to for you (your internet or phone company, say).</p>`}
+    <div class="st-grid" style="margin-top:10px">
+      <div class="st-field"><label for="vSite">Site</label><input id="vSite" placeholder="xfinity.com" autocomplete="off"></div>
+      <div class="st-field"><label for="vUser">Username or email</label><input id="vUser" autocomplete="off"></div>
+      <div class="st-field"><label for="vPass">Password</label><input id="vPass" type="password" autocomplete="new-password"></div></div>
+    <div class="st-actions"><button class="btn go" id="vSave">Save to the vault</button><span class="st-msg" id="vMsg"></span></div>
+    <p class="st-msg">${d.keychain ? "Passwords go into this Mac's Keychain." : "Passwords are kept in data/vault-secrets.json, readable only by you."}
+      Card numbers and codes are never kept here: you type those yourself.</p>`;
+  $("vSave").onclick = async () => {
+    const r = await fetch(API + "/api/vault", {method: "POST", headers: {"content-type": "application/json"},
+      body: JSON.stringify({site: $("vSite").value, username: $("vUser").value, password: $("vPass").value})});
+    $("vPass").value = "";
+    if (r.ok) stVault(); else { $("vMsg").className = "st-msg bad"; $("vMsg").textContent = (((await r.json()).detail || {}).message) || "Not saved."; } };
+  host.querySelectorAll("[data-vdel]").forEach(b => b.onclick = async () => {
+    await fetch(API + "/api/vault/" + encodeURIComponent(b.dataset.vdel), {method: "DELETE"}); stVault(); });
+}
+
+async function stSites(){
+  const host = $("stSites");
+  if (!host) return;
+  let d;
+  try{ d = await (await fetch(API + "/api/sites")).json(); } catch { host.innerHTML = `<p class="st-msg bad">Could not load.</p>`; return; }
+  host.innerHTML = d.steps.length ? d.steps.map(e => `<details style="margin-bottom:8px"><summary><b>${alEsc(e.domain)}</b> · ${alEsc(e.task)}
+      <small class="al-muted"> · saved ${new Date(e.saved * 1000).toLocaleDateString()} · used ${e.uses} time${e.uses === 1 ? "" : "s"}${e.versions > 1 ? ` · ${e.versions} versions` : ""}</small></summary>
+      <p class="st-msg" style="white-space:pre-wrap">${alEsc(e.steps)}</p>
+      <button class="btn danger" data-sdel="${alEsc(e.domain)}|${alEsc(e.key)}">Forget these steps</button></details>`).join("")
+    : `<p class="st-msg">None yet. After the Booking or Support agent finishes an errand on a website, it saves what worked here.</p>`;
+  host.querySelectorAll("[data-sdel]").forEach(b => b.onclick = async () => {
+    const [site, key] = b.dataset.sdel.split("|");
+    await fetch(API + "/api/sites/" + encodeURIComponent(site) + "/" + encodeURIComponent(key), {method: "DELETE"}); stSites(); });
+}
+
+async function stTelegram(){
+  const host = $("stTelegram");
+  if (!host) return;
+  let d;
+  try{ d = await (await fetch(API + "/api/telegram")).json(); } catch { host.innerHTML = `<p class="st-msg bad">Could not load.</p>`; return; }
+  host.innerHTML = !d.configured ? `<p class="st-msg">In Telegram, message <b>@BotFather</b>, send /newbot, pick a name, and paste the token it gives you here.</p>
+      <div class="st-keyrow"><div class="st-field"><label for="tgTok">Bot token</label><input id="tgTok" autocomplete="off" placeholder="123456789:AAH…"></div>
+      <button class="btn go" id="tgSave">Connect</button></div><span class="st-msg" id="tgMsg"></span>`
+    : `<p class="st-msg">Bot <b>@${alEsc(d.bot || "")}</b> · ${d.paired ? `paired with ${alEsc(d.chat || "your chat")}` : "not paired yet"}</p>
+      ${d.pair_link ? `<p class="st-msg">Open this on the phone with Telegram and press Start: <a href="${alEsc(d.pair_link)}" target="_blank" rel="noopener">${alEsc(d.pair_link)}</a></p>` : ""}
+      <div class="st-actions"><button class="btn" id="tgPair">${d.paired ? "Pair another chat instead" : "New pairing link"}</button>
+      <button class="btn danger" id="tgForget">Disconnect the bot</button></div>
+      <p class="st-msg">Send it a message or a photo. /new starts a fresh conversation, /stop stops what's running.</p>`;
+  if ($("tgSave")) $("tgSave").onclick = async () => {
+    const r = await fetch(API + "/api/telegram", {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({token: $("tgTok").value})});
+    if (r.ok) stTelegram(); else { $("tgMsg").className = "st-msg bad"; $("tgMsg").textContent = (((await r.json()).detail || {}).message) || "Not connected."; } };
+  if ($("tgPair")) $("tgPair").onclick = async () => { await fetch(API + "/api/telegram/pair", {method: "POST"}); stTelegram(); };
+  if ($("tgForget")) $("tgForget").onclick = async () => { await fetch(API + "/api/telegram", {method: "DELETE"}); stTelegram(); };
 }
 
 async function stStation(){

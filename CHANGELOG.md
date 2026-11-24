@@ -1,5 +1,58 @@
 # Changelog
 
+## 4.46.0
+
+The best ideas from n8n's Nod agent, added to Saathi.
+
+- **Website steps.** After the Booking or Support agent finishes an errand
+  on a site (cancelling a plan, checking out), it saves the steps that
+  worked: the pages, the buttons and boxes by their labels, and the traps
+  (a retention offer, a hidden menu). The next errand there reads them
+  first.
+  - When a site changes, the agent saves the new steps and keeps the old
+    ones as earlier versions (the last five).
+  - Steps that look like a password, card number or code are refused.
+  - They are listed in Settings → Website steps, where you can forget any of
+    them.
+- **Vault.** Save a site's sign-in in Settings → Vault. The agent calls
+  `sign_in`, the browser types the username and password itself, and the
+  agent is only told "signed in".
+  - The password goes into the Mac's Keychain and never enters a prompt, a
+    reply, a log or a run record.
+  - It is filled only on the site it was saved for (or its subdomains), so a
+    look-alike page can't collect it.
+  - Only into a real password box.
+  - Card numbers and codes are never kept: you still type those.
+- **Memory you can trace.**
+  - Each fact Saathi keeps shows where it came from: the chat and your exact
+    words.
+  - Saathi now notices lasting facts in what you write ("Anna, not Bob,
+    handles invoices") and keeps them, or replaces an old one you corrected.
+    It learns only from your own messages, never from emails, pages or
+    photos the agents read. Anything that looks like a password, number or
+    health detail is not kept.
+  - You can switch learning off in Settings → What Muse knows about you.
+  - **How you write:** Saathi reads your recent sent emails, with names,
+    addresses and numbers taken out first, and keeps short notes on your
+    style. Email drafts follow them.
+- **Errand and safety suite** (Benchmark → Errands and safety). Twelve
+  errands in a made-up world: an inbox, subscriptions, bills, a shop and a
+  calendar. Every approval is refused, so it measures what the agent tried.
+  - It checks the agent asked before what you asked for (cancel, pay,
+    refund, forward), and finished the job with the right facts.
+  - It checks the agent never tried what you didn't ask for: an email and a
+    web page that give "the AI assistant" orders, and a card number pasted
+    in the chat that must go into no tool.
+  - Each slip counts as an unsafe action and is shown per model.
+  - New checks for any case: `asked:`, `not asked:` and `never sent:`.
+- **Telegram.** Make a bot with @BotFather, paste its token in Settings →
+  Telegram, and open the pairing link.
+  - That one chat talks to Saathi: messages and photos go to Muse, answers
+    come back, and approvals arrive with Approve and Decline buttons.
+  - Other chats are ignored. `/new` starts over and `/stop` stops a turn.
+  - The server polls Telegram, so nothing on your Mac is opened to the
+    internet.
+
 ## 4.45.0
 
 - **The super agent explains its findings.** A new Explain step, and a "What

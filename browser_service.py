@@ -171,8 +171,36 @@ class Browser:
         text = "\n\n".join(texts)
         if len(text) > TEXT_LIMIT:
             text = "[... earlier text cut]\n" + text[-TEXT_LIMIT:]   # the newest chat lines are at the end
+        try:
+            import vault
+            in_vault = vault.entry_for(self.page.url) is not None
+        except Exception:  # noqa: BLE001
+            in_vault = False
         return {"url": self.page.url, "title": self.page.title(), "text": text, "elements": elements[:150],
-                "asks_password": any(e.get("password") for e in elements)}
+                "asks_password": any(e.get("password") for e in elements), "vault": in_vault}
+
+    def sign_in(self, username_id: Optional[str] = None, password_id: Optional[str] = None,
+                submit: bool = False) -> Dict[str, Any]:
+        """Fill a sign-in form from the vault. The password is read here, typed here, and never returned."""
+        import vault
+        self.start()
+        if not password_id:
+            raise ValueError("Give the password box's id from look.")
+        creds = vault.credentials_for(self.page.url)        # only the site it was saved for (or a subdomain)
+        box = self._locate(password_id)
+        if not box.evaluate("(el) => el.type === 'password'"):
+            raise ValueError("That box is not a password box: look again and give the password box's id.")
+        if username_id and creds["username"]:
+            user = self._locate(username_id)
+            user.click(timeout=8000)
+            user.fill(creds["username"], timeout=8000)
+        box.click(timeout=8000)
+        box.fill(creds["password"], timeout=8000)
+        if submit:
+            self.page.keyboard.press("Enter")
+        self._note(f"signed in to {creds['domain']} from the vault")
+        self._settle()
+        return {"ok": True, "username": creds["username"], "domain": creds["domain"]}
 
     def click(self, ident: Optional[str] = None, x: Optional[float] = None, y: Optional[float] = None) -> Dict[str, Any]:
         self.start()
@@ -274,7 +302,8 @@ class Browser:
 
 VIDEO_SITES = ("facebook.com", "instagram.com")
 BROWSER = Browser()
-OPS = {"status", "open", "look", "click", "type", "press", "scroll", "back", "wait", "close", "video_cookies"}
+OPS = {"status", "open", "look", "click", "type", "press", "scroll", "back", "wait", "close", "video_cookies",
+       "sign_in"}
 
 
 def token() -> str:
@@ -335,6 +364,8 @@ class Handler(BaseHTTPRequestHandler):
                 out = BROWSER.scroll(req.get("direction", "down"))
             elif op == "wait":
                 out = BROWSER.wait(req.get("seconds", 10))
+            elif op == "sign_in":
+                out = BROWSER.sign_in(req.get("username_id"), req.get("password_id"), bool(req.get("submit")))
             else:
                 out = getattr(BROWSER, op)()
             self._reply(200, json.dumps(out).encode())

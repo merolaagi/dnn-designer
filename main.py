@@ -859,6 +859,95 @@ def _sched_action(fn, *args):
 @app.on_event("startup")
 def _start_scheduler():
     schedules.start()
+    import telegram
+    if telegram.config().get("token"):
+        telegram.start()
+
+
+class VaultIn(BaseModel):
+    site: str
+    username: str = ""
+    password: str
+
+
+@app.get("/api/vault")
+def vault_list():
+    """The sites you saved sign-ins for, with usernames. Never the passwords."""
+    import vault
+    return {"entries": vault.listing(), "keychain": vault._keychain()}
+
+
+@app.post("/api/vault")
+def vault_save(body: VaultIn):
+    import vault
+    try:
+        return vault.save(body.site, body.username, body.password)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(400, detail={"message": str(exc)})
+
+
+@app.delete("/api/vault/{site}")
+def vault_remove(site: str):
+    import vault
+    try:
+        vault.remove(site)
+    except KeyError:
+        raise HTTPException(404, detail={"message": "Nothing is saved for that site."})
+    except ValueError as exc:
+        raise HTTPException(400, detail={"message": str(exc)})
+    return {"ok": True}
+
+
+@app.get("/api/sites")
+def sites_list():
+    """The steps the agents saved for each website they did an errand on."""
+    import sites
+    return {"steps": sites.listing()}
+
+
+@app.delete("/api/sites/{site}/{key}")
+def sites_forget(site: str, key: str):
+    import sites
+    try:
+        sites.forget(site, key)
+    except (KeyError, ValueError):
+        raise HTTPException(404, detail={"message": "Those steps are gone already."})
+    return {"ok": True}
+
+
+class TelegramIn(BaseModel):
+    token: str
+
+
+@app.get("/api/telegram")
+def telegram_view():
+    import telegram
+    return telegram.view()
+
+
+@app.post("/api/telegram")
+def telegram_token(body: TelegramIn):
+    """Your bot's token from @BotFather: the server checks it with Telegram, then waits for you to pair."""
+    import telegram
+    try:
+        return telegram.set_token(body.token, auth.current())
+    except (ValueError, telegram.TelegramError) as exc:
+        raise HTTPException(400, detail={"message": str(exc)})
+
+
+@app.post("/api/telegram/pair")
+def telegram_pair():
+    import telegram
+    try:
+        return telegram.new_pair_code(auth.current())
+    except ValueError as exc:
+        raise HTTPException(400, detail={"message": str(exc)})
+
+
+@app.delete("/api/telegram")
+def telegram_forget():
+    import telegram
+    return telegram.forget()
 
 
 @app.get("/api/schedules")
@@ -1688,6 +1777,8 @@ def browser_act(body: BrowserAct):
 
 class ProfileFact(BaseModel):
     text: str
+    conv: Optional[str] = None
+    at: Optional[float] = None
 
 
 def _profile_action(fn, *args):
@@ -1701,13 +1792,41 @@ def _profile_action(fn, *args):
 
 @app.get("/api/profile")
 def profile_list():
-    """What Muse knows about you: every request starts with these lines."""
-    return {"facts": muse_profile.listing(), "max": muse_profile.MAX_FACTS}
+    """What Muse knows about you: every request starts with these lines, each with where it came from."""
+    return {"facts": muse_profile.listing(), "max": muse_profile.MAX_FACTS, "settings": muse_profile.settings(),
+            "style": muse_profile.style()}
 
 
 @app.post("/api/profile")
 def profile_add(body: ProfileFact):
+    if body.conv:                       # a Keep chip under a message: the fact links to that message
+        return _profile_action(muse_profile.add_from, body.text, "you",
+                               muse_profile.source_of(body.conv, body.at))
     return _profile_action(muse_profile.add, body.text, "you")
+
+
+class ProfileSettingsIn(BaseModel):
+    learn: Optional[bool] = None
+
+
+@app.post("/api/profile/settings")
+def profile_settings(body: ProfileSettingsIn):
+    return muse_profile.save_settings({k: v for k, v in body.model_dump().items() if v is not None})
+
+
+@app.post("/api/profile/style")
+def profile_style_learn():
+    """Learn how you write from your recent sent emails (names and numbers are taken out first)."""
+    try:
+        return muse_profile.learn_style()
+    except Exception as exc:  # noqa: BLE001 - mail not connected, too few emails, no model
+        raise HTTPException(400, detail={"message": str(exc)})
+
+
+@app.delete("/api/profile/style")
+def profile_style_clear():
+    muse_profile.clear_style()
+    return {"ok": True}
 
 
 @app.put("/api/profile/{fact_id}")
@@ -1829,6 +1948,8 @@ def benchmark_overview():
     sv = station.view()
     return {"suite": [{k: t[k] for k in ("id", "agent", "skill", "task", "checks")} for t in benchmark.SUITE],
             "station": {"suite": benchmark.STATION_SUITE, "configured": sv["configured"] and sv["has_password"]},
+            "errands": [{"id": t["id"], "agent": "errands", "skill": t["skill"], "task": t["task"],
+                         "checks": t["checks"]} for t in benchmark.ERRAND_SUITE],
             "runs": benchmark.listing(), "baseline": benchmark.baseline(),
             "baselines": {s: benchmark.baseline(s) for s in benchmark.SUITES}, "ready": ready,
             "default": {"provider": view["defaults"]["provider"], "model": view["defaults"]["model"]}}

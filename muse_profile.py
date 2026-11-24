@@ -108,11 +108,14 @@ def forget(about: str) -> List[Dict[str, Any]]:
     return gone
 
 
-def command(text: str) -> Optional[str]:
+def command(text: str, source: Optional[Dict[str, Any]] = None) -> Optional[str]:
     """If the message is "remember: …" or "forget: …", do it and return the reply; otherwise None."""
     m = _REMEMBER.match(text or "")
     if m and "?" not in m.group(1)[-2:]:
-        fact = add(m.group(1), "muse")
+        try:
+            fact = add_from(m.group(1), "muse", source)
+        except ValueError as exc:
+            return str(exc)
         return f"Noted. From now on every request starts with this:\n\n- {fact['text']}\n\nChange or remove it under **Me** (or Settings → What Muse knows about you)."
     m = _FORGET.match(text or "")
     if m:
@@ -187,3 +190,203 @@ def suggestions(text: str, limit: int = 2) -> List[str]:
             if line.lower().rstrip(".") not in have and line not in out and len(line) <= MAX_CHARS:
                 out.append(line)
     return out[:limit]
+
+
+# --------------------------------------------------------------------------
+# where each fact came from, and facts learned from what you say
+# --------------------------------------------------------------------------
+# A fact saved from a chat keeps a link to the message it came from (the chat, the time, your words),
+# so the list in Settings shows why each one is there. Facts are learned only from your own messages,
+# never from pages, emails, photos or tool results the agents read: those can be written by anyone.
+
+_SENSITIVE = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)|\b\d{3}-\d{2}-\d{4}\b|\bpass(word|code)\b|\bpin\b|"
+                        r"\b(cvv|ssn|social security)\b|\b(diagnos\w*|prescri\w*|therapy|medication)\b", re.I)
+LEARN_MAX = 3
+
+
+def _settings_path() -> Path:
+    return AL._dir() / "profile-settings.json"
+
+
+def settings() -> Dict[str, Any]:
+    try:
+        saved = json.loads(_settings_path().read_text())
+    except (OSError, ValueError):
+        saved = {}
+    return {"learn": bool(saved.get("learn", True))}
+
+
+def save_settings(change: Dict[str, Any]) -> Dict[str, Any]:
+    s = {**settings(), **{k: bool(v) for k, v in change.items() if k in ("learn",)}}
+    _settings_path().write_text(json.dumps(s))
+    return s
+
+
+def source_of(conv_id: str, at: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    """The message a fact came from: the chat, when, and your words (cut to 300 characters)."""
+    try:
+        conv = AL.conversation(conv_id)
+    except Exception:  # noqa: BLE001
+        return None
+    turns = conv.get("turns") or []
+    turn = min(turns, key=lambda t: abs((t.get("at") or 0) - at)) if (turns and at) else (turns[-1] if turns else None)
+    if not turn:
+        return None
+    return {"conv": conv_id, "at": turn.get("at"), "said": AL._one_line(turn.get("task") or "", 300),
+            "chat": conv.get("title") or ""}
+
+
+def add_from(text: str, by: str, source: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    if _SENSITIVE.search(text or ""):
+        raise ValueError("That looks like a password, number or health detail: those are not kept in what Muse knows.")
+    fact = add(text, by)
+    if source:
+        with _LOCK:
+            facts = listing()
+            for f in facts:
+                if f["id"] == fact["id"] and not f.get("source"):
+                    f["source"] = source
+                    fact = f
+            _store(facts)
+    return fact
+
+
+LEARN_PROMPT = """Here is a message the person just wrote to their assistant, and what the assistant already knows about them.
+
+What it knows:
+{known}
+
+Their message:
+\"\"\"{text}\"\"\"
+
+List only lasting facts about the person that they themselves state in this message and that will help next time:
+who does what for them ("Anna, not Bob, handles invoices"), their preferences, their business, accounts and people.
+Not passing things (today's errand, a one-off request), not guesses, not anything quoted from an email or a page,
+nothing about health, money balances, passwords or numbers. If a fact corrects one they already have, give the id of
+the old one to replace. Write each fact in the first person, short ("My accountant is Priya Shah").
+
+Answer with JSON only: {{"add": ["..."], "replace": [{{"id": "pf...", "text": "..."}}]}}. Usually both lists are empty."""
+
+
+def learn(text: str, conv_id: str = "", at: Optional[float] = None, complete=None) -> List[Dict[str, Any]]:
+    """Notice lasting facts in your own message and keep them, linked to it. Returns what changed."""
+    text = str(text or "").strip()
+    if not settings()["learn"] or len(text) < 12 or len(text) > 4000 or _REMEMBER.match(text) or _FORGET.match(text):
+        return []
+    if complete is None:
+        import providers
+        d = providers.load()["defaults"]
+        pid = d.get("provider") or ""
+        model = d.get("model") or (providers.CATALOG.get(pid, {}).get("suggested") or [""])[0]
+        if not pid or not model:
+            return []
+        complete = lambda system, prompt: providers.complete(pid, model, system, prompt, max_tokens=400)["text"]  # noqa: E731
+    facts = listing()
+    known = "\n".join(f"{f['id']}: {f['text']}" for f in facts) or "(nothing yet)"
+    try:
+        raw = complete("You keep a short, accurate list of facts about a person. You answer with JSON only.",
+                       LEARN_PROMPT.format(known=known, text=text[:4000]))
+        m = re.search(r"\{.*\}", raw or "", re.S)
+        out = json.loads(m.group(0)) if m else {}
+    except Exception:  # noqa: BLE001 - learning is a nicety: never break the chat over it
+        return []
+    source = {"conv": conv_id, "at": at or time.time(), "said": AL._one_line(text, 300)} if conv_id else None
+    changed = []
+    ids = {f["id"] for f in facts}
+    for r in (out.get("replace") or [])[:LEARN_MAX]:
+        if isinstance(r, dict) and r.get("id") in ids and isinstance(r.get("text"), str) and not _SENSITIVE.search(r["text"]):
+            try:
+                f = update(r["id"], r["text"])
+            except (KeyError, ValueError):
+                continue
+            with _LOCK:
+                all_ = listing()
+                for x in all_:
+                    if x["id"] == f["id"]:
+                        x.update(by="learned", source=source)
+                        f = x
+                _store(all_)
+            changed.append({**f, "change": "replaced"})
+    for line in (out.get("add") or [])[:LEARN_MAX]:
+        if not isinstance(line, str):
+            continue
+        try:
+            before = len(listing())
+            f = add_from(line, "learned", source)
+        except ValueError:
+            continue
+        if len(listing()) > before:
+            changed.append({**f, "change": "added"})
+    return changed
+
+
+def learn_later(text: str, conv_id: str, at: float) -> None:
+    """Learn in the background, after the message is on its way."""
+    import contextvars
+    threading.Thread(target=contextvars.copy_context().run, args=(learn, text, conv_id, at), daemon=True).start()
+
+
+# --------------------------------------------------------------------------
+# how you write: learned from your sent emails, without names or numbers
+# --------------------------------------------------------------------------
+
+STYLE_PROMPT = """Below are emails the person sent (names, addresses and numbers already taken out). Describe how they
+write, so drafts written for them sound like them: greeting and sign-off, length, tone and formality, sentence length,
+words and phrases they use often, how direct they are, punctuation habits. 6 to 10 short bullet points. Do not quote
+whole sentences and do not mention any person, company or number.
+
+{emails}"""
+
+
+def _style_path() -> Path:
+    return AL._dir() / "writing-style.json"
+
+
+def style() -> Dict[str, Any]:
+    try:
+        return json.loads(_style_path().read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _scrub(body: str) -> str:
+    body = re.split(r"\n(?:On .{5,120} wrote:|-----Original Message-----|From: )", body)[0]   # their words, not the quote
+    body = "\n".join(l for l in body.splitlines() if not l.startswith(">"))
+    body = re.sub(r"[\w.+-]+@[\w-]+\.[\w.]{2,}", "[email]", body)
+    body = re.sub(r"https?://\S+", "[link]", body)
+    body = re.sub(r"\d[\d,.:/$%-]*", "[n]", body)
+    body = re.sub(r"\b(Hi|Hello|Hey|Dear|Thanks|Thank you|Regards|Best|Cheers),?\s+[A-Z][\w'-]+", r"\1 [name]", body)
+    body = re.sub(r"(?m)^([A-Z][\w'-]+)\s*$", "[name]", body)            # a name alone on a line: a signature
+    return body.strip()[:1200]
+
+
+def learn_style(sent: Optional[List[str]] = None, complete=None) -> Dict[str, Any]:
+    """Read your recent sent emails (names and numbers taken out first) and keep notes on how you write."""
+    if sent is None:
+        import mail
+        rows = mail.search("in:sent newer_than:180d", limit=25)
+        sent = [mail.read(r["id"]).get("body") or "" for r in rows]
+    bodies = [b for b in (_scrub(x) for x in sent) if len(b) > 40][:25]
+    if len(bodies) < 3:
+        raise ValueError("I need at least 3 sent emails with some writing in them to learn how you write.")
+    if complete is None:
+        import providers
+        d = providers.load()["defaults"]
+        complete = lambda system, prompt: providers.complete(d["provider"], d["model"], system, prompt,  # noqa: E731
+                                                             max_tokens=600)["text"]
+    notes = complete("You describe writing style precisely and briefly.",
+                     STYLE_PROMPT.format(emails="\n\n---\n\n".join(bodies))).strip()
+    notes = re.sub(r"[\w.+-]+@[\w-]+\.[\w.]{2,}", "", notes)[:1500]
+    s = {"notes": notes, "from": len(bodies), "t": time.time()}
+    _style_path().write_text(json.dumps(s, indent=1))
+    return s
+
+
+def clear_style() -> None:
+    _style_path().unlink(missing_ok=True)
+
+
+def style_text() -> str:
+    s = style()
+    return ("\n\nHow the person writes (learned from their sent emails; write drafts in this voice):\n" + s["notes"]) \
+        if s.get("notes") else ""

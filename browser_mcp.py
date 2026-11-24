@@ -35,6 +35,23 @@ TOOLS = [
          "summary": {"type": "string", "description": "Exactly what is bought: what, dates, guests, total price with taxes, "
                                                        "cancellation terms"},
          "id": {"type": "string", "description": "The button's id from look"}}, "required": ["summary", "id"]}},
+    {"name": "site_steps", "description": "The steps that worked on this site before (saved after earlier errands): "
+     "read them before you start, and follow them unless the page no longer matches.",
+     "inputSchema": {"type": "object", "properties": {"site": {"type": "string", "description": "The address, e.g. comcast.com"},
+                                                      "errand": {"type": "string", "description": "What you are doing there"}},
+                     "required": ["site"]}},
+    {"name": "save_site_steps", "description": "After an errand on a site, save the steps that worked (pages, buttons and "
+     "boxes by their labels, traps to avoid), so next time goes straight through. Never passwords, card numbers, codes "
+     "or the person's details.",
+     "inputSchema": {"type": "object", "properties": {"site": {"type": "string"}, "errand": {"type": "string"},
+                                                      "steps": {"type": "string"},
+                                                      "worked": {"type": "boolean", "description": "False if it did not finish"}},
+                     "required": ["site", "errand", "steps"]}},
+    {"name": "sign_in", "description": "Fill a sign-in form from the person's vault: the browser types the username and "
+     "password itself, only on the site they were saved for, and you never see them. Give the boxes' ids from look.",
+     "inputSchema": {"type": "object", "properties": {"username_id": {"type": "string"},
+                                                      "password_id": {"type": "string"},
+                                                      "submit": {"type": "boolean"}}, "required": ["password_id"]}},
     {"name": "traveller", "description": "The person's name, email and phone as saved on the Mac, and the shipping "
      "address if one is saved, for a booking or checkout form (never card details).", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "commit", "description": "Send a message that agrees to something (accept an offer, change or cancel a "
@@ -44,7 +61,8 @@ TOOLS = [
          "id": {"type": "string", "description": "The chat box's id from look"},
          "text": {"type": "string", "description": "The message to send"}}, "required": ["summary", "text"]}},
 ]
-READ_TOOLS = ["open", "look", "click", "type", "press", "scroll", "back", "wait"]
+READ_TOOLS = ["open", "look", "click", "type", "press", "scroll", "back", "wait", "site_steps", "save_site_steps",
+              "sign_in"]
 WRITE_TOOLS = ["commit"]
 BOOK_READ_TOOLS = READ_TOOLS + ["traveller"]
 BOOK_WRITE_TOOLS = ["purchase"]
@@ -57,8 +75,10 @@ PAY = re.compile(r"\b(book( now| it)?|complete (booking|purchase|order)|confirm 
 def page_text(v):
     lines = [f"Page: {v['title']} ({v['url']})"]
     if v.get("asks_password"):
-        lines.append("THIS PAGE ASKS FOR A PASSWORD, CARD DETAILS OR A CODE. Do not type them: stop and ask the person to "
-                     "enter them from Saathi → Hub → Browser, then to tell you to continue.")
+        lines.append("THIS PAGE ASKS FOR A PASSWORD, CARD DETAILS OR A CODE. Do not type them yourself. If it is a "
+                     "sign-in and the vault has this site (vault: yes below), use sign_in. Otherwise stop and ask the "
+                     "person to enter them from Saathi → Hub → Browser, then to tell you to continue.")
+        lines.append("Vault: " + ("yes, a sign-in is saved for this site" if v.get("vault") else "nothing saved for this site"))
     lines.append("Text:\n" + (v["text"] or "(no text)"))
     lines.append("Things to click or type into:")
     for e in v["elements"]:
@@ -101,6 +121,18 @@ def call(name, args):
     if name == "wait":
         browser.call("wait", seconds=args.get("seconds") or 10)
         return page_text(browser.call("look"))
+    if name == "site_steps":
+        import sites
+        return sites.recall(args.get("site") or "", args.get("errand") or "")
+    if name == "save_site_steps":
+        import sites
+        r = sites.save(args.get("site") or "", args.get("errand") or "", args.get("steps") or "", args.get("worked", True))
+        return f"Saved the steps for {r['domain']}" + (" (the old ones are kept as an earlier version)." if r["replaced"] else ".")
+    if name == "sign_in":
+        out = browser.call("sign_in", username_id=args.get("username_id"), password_id=args.get("password_id"),
+                           submit=bool(args.get("submit")))
+        return (f"Signed in as {out.get('username') or 'the saved user'} from the vault (the password was typed by the "
+                "browser; you did not see it). " + page_text(browser.call("look")))
     if name == "traveller":
         import travel
         t = travel.config().get("traveler") or {}
