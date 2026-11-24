@@ -1,5 +1,31 @@
 # Changelog
 
+## 4.47.0
+
+- **Saathi as a connector for Claude, and Claude Duet.** Turn it on in
+  Settings → Claude connector and save your public address (your Cloudflare
+  one). Copy the connector's address into Claude → Settings → Connectors →
+  Add custom connector. Claude can then call Saathi's agents on your Mac, as
+  can Claude Duet if it uses the apps connected to your Claude account.
+  - `ask_saathi`: a question or errand for Muse, in its own conversation
+    called "Claude", answered by your agents (store figures, email,
+    shopping, trips, bills, files).
+  - `check_answer`: for a question that takes longer than about a minute.
+  - `my_inbox`, `my_cart`, `my_trips` and `recent_files`: quick reads.
+  - You choose which tools Claude may use.
+- **Nothing through it pays, sends, cancels or deletes.** An approval Muse
+  needs still waits for you in Saathi, and Claude is told it is waiting.
+- **The secret in the address is the key.**
+  - Only that one path is let through your public address. With the public
+    address switched off, everything else stays shut.
+  - A wrong secret, a GET, or the connector switched off all get "Not
+    found".
+  - "New address" replaces the secret at once.
+  - Calls are limited to 120 an hour, and the last ones are listed in
+    Settings.
+- MCP over HTTP: JSON-RPC in a POST, answered as JSON. Batches and
+  notifications are handled.
+
 ## 4.46.2
 
 - **The tests no longer open Saathi's real browser.** One test rehearses

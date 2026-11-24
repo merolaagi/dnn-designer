@@ -915,6 +915,46 @@ def sites_forget(site: str, key: str):
     return {"ok": True}
 
 
+@app.post("/mcp/{secret}")
+async def connector_mcp(secret: str, request: Request):
+    """Claude's custom connector (MCP over HTTP). The gate has already checked the secret."""
+    import connector
+    import starlette.concurrency as SC
+    c = connector.config()
+    auth.set_current(c.get("account"))
+    try:
+        msg = await request.json()
+    except Exception:  # noqa: BLE001
+        return JSONResponse({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}, 400)
+    if isinstance(msg, list):
+        out = [r for r in [await SC.run_in_threadpool(connector.handle, m) for m in msg] if r]
+        return JSONResponse(out) if out else Response(status_code=202)
+    reply = await SC.run_in_threadpool(connector.handle, msg)
+    return JSONResponse(reply) if reply else Response(status_code=202)
+
+
+class ConnectorIn(BaseModel):
+    enabled: Optional[bool] = None
+    tools: Optional[List[str]] = None
+    base: Optional[str] = None
+    new_address: Optional[bool] = None
+
+
+@app.get("/api/connector")
+def connector_view():
+    import connector
+    return connector.view()
+
+
+@app.post("/api/connector")
+def connector_update(body: ConnectorIn):
+    import connector
+    try:
+        return connector.update({k: v for k, v in body.model_dump().items() if v is not None}, auth.current())
+    except ValueError as exc:
+        raise HTTPException(400, detail={"message": str(exc)})
+
+
 class TelegramIn(BaseModel):
     token: str
 
@@ -5047,6 +5087,12 @@ async def gate(request: Request, call_next):
     """
     path = request.url.path
     ip, way = security.origin(request)
+    if path.startswith("/mcp/"):
+        # the Claude connector: its own secret address is its key; nothing else is let through this way
+        import connector
+        if request.method != "POST" or not connector.allowed(path[len("/mcp/"):].strip("/")):
+            return JSONResponse({"detail": {"message": "Not found."}}, status_code=404)
+        return await call_next(request)
     if way == "cloudflare" and not security.public_on():
         # the public address is turned off: nothing that came through the Cloudflare tunnel gets in
         return JSONResponse({"detail": {"message": "This address is turned off. Use Tailscale."}}, status_code=403)

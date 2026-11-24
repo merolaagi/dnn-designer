@@ -17199,6 +17199,11 @@ function stRender(){
     </section>
 
     <section class="st-card">
+      <header><h3>Claude connector</h3><small>Let Claude, and Claude Duet, ask Saathi's agents on this Mac, through one secret address</small></header>
+      <div class="st-body" id="stConnector"><p class="st-msg">Loading…</p></div>
+    </section>
+
+    <section class="st-card">
       <header><h3>Telegram</h3><small>Talk to Saathi from Telegram: messages, photos, and Approve buttons</small></header>
       <div class="st-body" id="stTelegram"><p class="st-msg">Loading…</p></div>
     </section>
@@ -17258,6 +17263,7 @@ function stRender(){
   stVault();
   stSites();
   stTelegram();
+  stConnector();
   stSecurity();
 }
 
@@ -17651,6 +17657,34 @@ async function stSites(){
   host.querySelectorAll("[data-sdel]").forEach(b => b.onclick = async () => {
     const [site, key] = b.dataset.sdel.split("|");
     await fetch(API + "/api/sites/" + encodeURIComponent(site) + "/" + encodeURIComponent(key), {method: "DELETE"}); stSites(); });
+}
+
+async function stConnector(){
+  const host = $("stConnector");
+  if (!host) return;
+  let d;
+  try{ d = await (await fetch(API + "/api/connector")).json(); } catch { host.innerHTML = `<p class="st-msg bad">Could not load.</p>`; return; }
+  const post = async body => { const r = await fetch(API + "/api/connector", {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body)});
+    if (!r.ok){ $("cnMsg").className = "st-msg bad"; $("cnMsg").textContent = (((await r.json()).detail || {}).message) || "Not saved."; return; } stConnector(); };
+  host.innerHTML = `<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="cnOn"${d.enabled ? " checked" : ""}> Turn the connector on</label>
+    <div class="st-keyrow" style="margin-top:10px"><div class="st-field"><label for="cnBase">Your public address</label>
+      <input id="cnBase" value="${alEsc(d.base || "")}" placeholder="https://dnn.fueldeskpro.com"></div><button class="btn" id="cnBaseSave">Save</button></div>
+    ${d.enabled && d.url ? `<p class="st-msg">Add this in Claude → Settings → Connectors → Add custom connector (keep it private: the address is the key):</p>
+      <div class="st-keyrow"><div class="st-field"><input id="cnUrl" readonly value="${alEsc(d.url)}"></div><button class="btn" id="cnCopy">Copy</button>
+      <button class="btn danger" id="cnNew">New address</button></div>`
+      : d.enabled ? `<p class="st-msg">Save your public address to see the connector's address.</p>` : ""}
+    <h4 style="margin:14px 0 6px">What Claude may use</h4>
+    ${d.all_tools.map(t => `<label style="display:flex;gap:8px;align-items:flex-start;margin-bottom:4px"><input type="checkbox" data-cntool="${alEsc(t.name)}"${d.tools.includes(t.name) ? " checked" : ""}>
+      <span><b>${alEsc(t.name)}</b> <small class="al-muted">${alEsc(t.about.split(". ")[0])}.</small></span></label>`).join("")}
+    <p class="st-msg">Nothing here pays, sends, cancels or deletes; anything that needs your approval waits for you in Saathi. Only this address is let through your public address, even with it turned off.</p>
+    ${d.log.length ? `<h4 style="margin:14px 0 6px">Recent calls</h4>${d.log.map(l => `<div class="st-msg">${new Date(l.t * 1000).toLocaleString()} · ${alEsc(l.tool)} · ${l.ok ? "ok" : "failed: " + alEsc(l.note)}</div>`).join("")}` : ""}
+    <span class="st-msg" id="cnMsg"></span>`;
+  $("cnOn").onchange = e => post({enabled: e.target.checked});
+  $("cnBaseSave").onclick = () => post({base: $("cnBase").value});
+  if ($("cnCopy")) $("cnCopy").onclick = () => { navigator.clipboard.writeText(d.url); toast("Copied"); };
+  if ($("cnNew")) $("cnNew").onclick = () => { if (confirm("Make a new address? The old one stops working, and you add the new one in Claude again.")) post({new_address: true}); };
+  host.querySelectorAll("[data-cntool]").forEach(b => b.onchange = () =>
+    post({tools: [...host.querySelectorAll("[data-cntool]")].filter(x => x.checked).map(x => x.dataset.cntool)}));
 }
 
 async function stTelegram(){

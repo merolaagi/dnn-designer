@@ -13201,6 +13201,67 @@ def _():
         TG.threading.Thread = real_thread
         agentlab._dir = real_dir
 
+
+@check("Claude connector: one secret address, MCP over HTTP, only its tools, and nothing else through the public address")
+def _():
+    import connector as CN, security, tempfile, main
+    from fastapi.testclient import TestClient
+    real_here, real_say, real_dir = CN.HERE, agentlab.say, agentlab._dir
+    tmp = Path(tempfile.mkdtemp())
+    CN.HERE = tmp
+    agentlab._dir = lambda: tmp
+    real_public = security.public_on
+    security.public_on = lambda: False                         # the public address is off, as on the Mac
+    said = []
+
+    def fake_say(conv_id, text, mode=None, memory_dir=None, images=None):
+        conv = agentlab.conversation(conv_id)
+        conv["turns"].append({"task": text, "at": time.time(), "mode": "live", "status": "done", "answer": "Fuel: 2,140 gal."})
+        agentlab._conv_save(conv)
+        said.append((conv_id, text, mode))
+        return {"conversation": conv}
+    agentlab.say = fake_say
+    c = TestClient(main.app)
+    cf = {"cf-connecting-ip": "203.0.113.9", "cf-ray": "x"}
+    try:
+        assert c.post("/mcp/anything", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"}).status_code == 404   # off
+        v = CN.update({"enabled": True, "base": "https://dnn.example.com"})
+        assert v["url"].startswith("https://dnn.example.com/mcp/") and len(v["path"]) > 40
+        try:
+            CN.update({"base": "http://plain.example"})
+            raise AssertionError("took a plain http address")
+        except ValueError:
+            pass
+        path = v["path"]
+        assert c.post("/mcp/wrong-secret", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"}, headers=cf).status_code == 404
+        assert c.get(path, headers=cf).status_code == 404
+        r = c.post(path, json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}, headers=cf)
+        assert r.status_code == 200 and r.json()["result"]["serverInfo"]["name"] == "saathi"
+        assert c.post(path, json={"jsonrpc": "2.0", "method": "notifications/initialized"}, headers=cf).status_code == 202
+        names = [t["name"] for t in c.post(path, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, headers=cf).json()["result"]["tools"]]
+        assert names == CN.NAMES
+        out = c.post(path, json={"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                                 "params": {"name": "ask_saathi", "arguments": {"question": "How much fuel did we sell yesterday?"}}},
+                     headers=cf).json()["result"]
+        assert not out["isError"] and "2,140 gal" in out["content"][0]["text"] and said[-1][2] == "live"
+        assert agentlab.conversation(CN.config()["conv"])["title"] == "Claude"
+        assert "empty" in CN.call("my_cart", {}) and "No trips" in CN.call("my_trips", {})
+        # the rest of the app stays shut to the public address
+        assert c.get("/api/connector", headers=cf).status_code == 403
+        CN.update({"tools": ["my_cart"]})
+        names = [t["name"] for t in c.post(path, json={"jsonrpc": "2.0", "id": 4, "method": "tools/list"}, headers=cf).json()["result"]["tools"]]
+        assert names == ["my_cart"]
+        off = c.post(path, json={"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "ask_saathi", "arguments": {"question": "x"}}},
+                     headers=cf).json()["result"]
+        assert off["isError"] and "switched off" in off["content"][0]["text"]
+        assert CN.view()["log"][0]["tool"] == "ask_saathi" and CN.view()["log"][0]["ok"] is False
+        old = path
+        path = CN.update({"new_address": True})["path"]
+        assert path != old and c.post(old, json={"jsonrpc": "2.0", "id": 1, "method": "ping"}, headers=cf).status_code == 404
+        assert c.post(path, json={"jsonrpc": "2.0", "id": 1, "method": "ping"}, headers=cf).json()["result"] == {}
+    finally:
+        CN.HERE, agentlab.say, agentlab._dir, security.public_on = real_here, real_say, real_dir, real_public
+
 print(f"\n{len(PASSED)} passed, {len(FAILED)} failed")
 if FAILED:
     for name, why in FAILED:
