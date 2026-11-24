@@ -64,6 +64,8 @@ def ensure() -> None:
 
 
 def call(op: str, **args: Any) -> Dict[str, Any]:
+    if os.environ.get("SAATHI_NO_BROWSER") == "1":
+        raise BrowserError("Saathi's browser is switched off here (the tests run without it).")
     ensure()
     req = urllib.request.Request(BASE + "/", method="POST", data=json.dumps({"op": op, **args}).encode(),
                                  headers={"content-type": "application/json", "x-saathi-token": _token()})

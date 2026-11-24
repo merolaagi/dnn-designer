@@ -1,5 +1,14 @@
 # Changelog
 
+## 4.46.2
+
+- **The tests no longer open Saathi's real browser.** One test rehearses
+  every agent design with the task "Estimate the cafes Lisbon can support."
+  For the Support and Booking agents, the rehearsal's pretend model passed
+  that sentence to the browser's `open` tool, and Saathi's Chrome window
+  tried to open it as a web address (ERR_NAME_NOT_RESOLVED). Saathi's
+  browser is now switched off while the tests run (`SAATHI_NO_BROWSER=1`).
+
 ## 4.46.1
 
 - **The tests run in a clean copy, away from your real setup.** The test

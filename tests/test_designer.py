@@ -18,6 +18,7 @@ import urllib.parse
 from pathlib import Path
 
 os.environ["AGENTLAB_NO_PUSH"] = "1"          # the tests must never notify a real phone
+os.environ["SAATHI_NO_BROWSER"] = "1"         # nor open Saathi's real browser (a rehearsal once typed the task as an address)
 
 ROOT = Path(__file__).resolve().parent.parent
 
