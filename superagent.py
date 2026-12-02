@@ -37,6 +37,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+import selfimprove
+
 # ---------------------------------------------------------------------------
 # the rule library: what can be built in, and how to tell that it holds
 # ---------------------------------------------------------------------------
@@ -166,13 +168,14 @@ KINDS: Dict[str, Dict[str, Any]] = {
 }
 
 BUDGETS = {
-    "quick":    {"tasks": 1, "candidates": 3, "sizes": [16, 128],          "seeds": 2, "steps": 500,  "papers": 4, "read": 0},
-    "standard": {"tasks": 2, "candidates": 5, "sizes": [16, 64, 256],      "seeds": 2, "steps": 900,  "papers": 6, "read": 1},
-    "thorough": {"tasks": 3, "candidates": 8, "sizes": [16, 64, 256, 512], "seeds": 3, "steps": 1500, "papers": 8, "read": 2},
+    "quick":    {"build": 1, "tasks": 1, "candidates": 3, "sizes": [16, 128],          "seeds": 2, "steps": 500,  "papers": 4, "read": 0},
+    "standard": {"build": 2, "tasks": 2, "candidates": 5, "sizes": [16, 64, 256],      "seeds": 2, "steps": 900,  "papers": 6, "read": 1},
+    "thorough": {"build": 3, "tasks": 3, "candidates": 8, "sizes": [16, 64, 256, 512], "seeds": 3, "steps": 1500, "papers": 8, "read": 2},
 }
-STAGES = ["brief", "swarm", "rules", "verify", "design", "measure", "slim", "explain", "report"]
-STAGE_NAMES = {"brief": "Brief", "swarm": "Research swarm", "rules": "Rules", "verify": "Verify", "design": "Design",
-               "measure": "Mock data and training", "slim": "Slim", "explain": "Explain", "report": "Report"}
+STAGES = ["brief", "swarm", "rules", "build", "verify", "design", "measure", "slim", "unseal", "explain", "report"]
+STAGE_NAMES = {"brief": "Brief", "swarm": "Research swarm", "rules": "Rules", "build": "New rules", "verify": "Verify",
+               "design": "Design", "measure": "Screen and confirm", "slim": "Slim", "unseal": "Sealed test",
+               "explain": "Explain", "report": "Report"}
 EXACT = 1e-4            # a rule "holds by construction" when its violation with random weights is below this
 ARXIV_PAUSE = 3.1       # arXiv asks for no more than one request every three seconds
 _ARXIV = threading.Lock()
@@ -206,7 +209,12 @@ def _hamiltonian_task(tid, name, summary, N, k, H, scale, z0, holds, words, extr
         z = sample(n, torch.Generator().manual_seed(seed))
         return z, field(z), truth
 
-    return {"id": tid, "kind": "dynamics", "name": name, "summary": summary, "form": "rows", "shape": [N, 2 * k], "out": 0,
+    def sealed(model, seed):
+        z = sample(2000, torch.Generator().manual_seed(selfimprove.SEALED + seed))
+        with torch.enable_grad():
+            return float(((model(z).detach() - field(z)) ** 2).mean().sqrt())
+
+    return {"id": tid, "kind": "dynamics", "sealed": sealed, "name": name, "summary": summary, "form": "rows", "shape": [N, 2 * k], "out": 0,
             "k": k, "momenta": True, "holds": holds, "words": words, "data": data, "sample": sample,
             "loss": "mse", "errors": errors, "primary": "field", "field": True,
             "measure": "one-step error of the predicted motion on 2,000 states it never saw"}
@@ -318,7 +326,12 @@ def _set_task(tid, name, summary, N, k, target, holds, words):
         x, xt = sample(n, g), sample(2000, g)
         return x, target(x), (xt, target(xt))
 
-    return {"id": tid, "kind": "sets", "name": name, "summary": summary, "form": "rows", "shape": [N, k], "out": 1, "k": k,
+    def sealed(model, seed):
+        x = sample(2000, torch.Generator().manual_seed(selfimprove.SEALED + seed))
+        with torch.no_grad():
+            return float(((model(x) - target(x)) ** 2).mean().sqrt())
+
+    return {"id": tid, "kind": "sets", "sealed": sealed, "name": name, "summary": summary, "form": "rows", "shape": [N, k], "out": 1, "k": k,
             "momenta": False, "holds": holds, "words": words, "data": data, "sample": sample, "loss": "mse",
             "errors": _regression_errors(), "primary": "rmse", "field": False,
             "measure": "error on 2,000 fresh sets"}
@@ -361,7 +374,11 @@ def _sequence_task(tid, name, summary, L, D, out, make, loss, holds, words, plai
     def sample(n, g):
         return make(n, g, make(None, torch.Generator().manual_seed(0)))[0]
 
-    return {"id": tid, "kind": "sequences", "name": name, "summary": summary, "form": "sequence", "shape": [L, D], "out": out,
+    def sealed(model, seed):
+        ctx = make(None, torch.Generator().manual_seed(seed))            # the same items the model was trained on
+        return error(model, make(2000, torch.Generator().manual_seed(selfimprove.SEALED + seed), ctx), seed)
+
+    return {"id": tid, "kind": "sequences", "sealed": sealed, "name": name, "summary": summary, "form": "sequence", "shape": [L, D], "out": out,
             "k": D, "momenta": False, "holds": holds, "words": words, "data": data, "sample": sample, "loss": loss,
             "errors": [{"key": "error", "label": measure, "error": error}], "primary": "error", "field": False,
             "measure": measure, "plain": plain}
@@ -423,7 +440,12 @@ def _table_task(tid, name, summary, lo, hi, target, holds, words, signs=None, no
         xo = xo[~inside][:2000]
         return x, y, (xt, target(xt), xo, target(xo))
 
-    return {"id": tid, "kind": "tables", "name": name, "summary": summary, "form": "vector", "shape": [d], "out": 1, "k": 1,
+    def sealed(model, seed):
+        x = sample(2000, torch.Generator().manual_seed(selfimprove.SEALED + seed))
+        with torch.no_grad():
+            return float(((model(x) - target(x)) ** 2).mean().sqrt())
+
+    return {"id": tid, "kind": "tables", "sealed": sealed, "name": name, "summary": summary, "form": "vector", "shape": [d], "out": 1, "k": 1,
             "momenta": False, "holds": holds, "words": words, "data": data, "sample": lambda n, g: sample(n, g), "loss": "mse",
             "errors": _regression_errors("error outside the range it was trained on (inputs up to 25% beyond)"),
             "primary": "rmse", "field": False, "signs": signs, "span": [h - l for l, h in zip(lo, hi)], "steps_x": 3,
@@ -670,12 +692,17 @@ def measure(task, factory: Callable, sizes: List[int], seeds: int, steps: int, l
             model.eval()
             for e in task["errors"]:
                 errs[e["key"]].append(laws._finite(float(e["error"](model, test, seed))))
-            if keep is not None and n == sizes[-1] and seed == 0:
-                keep["model"] = model
+            if keep is not None:
+                keep.setdefault("by_size", {}).setdefault(n, []).append((seed, model))
+                if n == sizes[-1]:
+                    if seed == 0:
+                        keep["model"] = model
+                    keep.setdefault("models", []).append((seed, model))
         row = {"n": n}
         for key, vals in errs.items():
             row[key], row[key + "_spread"] = sum(vals) / len(vals), (max(vals) - min(vals)) / 2
         row["error"], row["spread"] = row[task["primary"]], row[task["primary"] + "_spread"]
+        row["by_seed"] = list(errs[task["primary"]])
         rows.append(row)
     return {"rows": rows}
 
@@ -963,6 +990,8 @@ def listing() -> List[Dict[str, Any]]:
             d = json.loads(path.read_text())
         except (OSError, ValueError):
             continue
+        if not isinstance(d, dict) or "goal" not in d:          # the memory file lives beside the runs
+            continue
         out.append({k: d.get(k) for k in ("id", "goal", "budget", "status", "stage", "error", "source", "started", "seconds",
                                           "verdict", "won")})
     return out[:40]
@@ -1013,7 +1042,10 @@ def overview() -> Dict[str, Any]:
                       for k, v in KINDS.items()],
             "rules": [{"id": rid, "name": r["name"], "statement": r["statement"], "built": r["built"], "source": r["source"]}
                       for rid, r in RULES.items()],
-            "runs": listing()}
+            "runs": listing(),
+            "library": [{k: r.get(k) for k in ("id", "name", "statement", "status", "why", "gates", "source", "at", "how")}
+                        for r in selfimprove.library(home())],
+            "memory": len(selfimprove.load_experience(home()))}
 
 
 def from_radar() -> Dict[str, Any]:
@@ -1143,23 +1175,78 @@ def _carry_out(run: Run, live: bool) -> None:
     run.say(f"{len(D['cards'])} rule cards from reading; {read_n} of {len(D['rules'])} rules for this kind were found in papers",
             (f"{len(D['unbuilt'])} more rules were read that this lab has no construction for yet." if D["unbuilt"] else ""))
 
-    # ---- per task: verify, design, measure, slim ---------------------------------------------
+    # ---- build: the agent writes the rules it read and could not build ---------------------------
+    run.stage = "build"
+    D["built"] = []
+    have = {n for r in selfimprove.library(run.home) if r.get("status") == "kept"
+            for n in (r["id"], selfimprove._slug(r.get("name") or ""))}
+    for c in D["unbuilt"]:
+        if selfimprove._slug(c.get("name") or "") in have:
+            c["in_library"] = True                                  # built by an earlier run: tested again below, not rewritten
+    waiting = [c for c in D["unbuilt"] if c.get("rule") == "other" and not c.get("in_library")]
+    waiting = waiting[: B.get("build", 2)]
+    if waiting and not live:
+        run.say(f"{len(waiting)} rule(s) read that the library cannot build yet",
+                "Writing a new rule needs a model. Connect one in Settings and they will be built on a later run.")
+        D["built"] = [{"name": c.get("name") or "A rule", "status": "waiting", "why": "needs a model to write it", "gates": [],
+                       "source": {"title": c.get("title"), "url": c.get("url"), "quote": c.get("quote")}} for c in waiting]
+    for c in waiting if live else []:
+        if run.stop.is_set():
+            return
+        run.say(f"Writing a new rule: {c.get('name') or 'a rule'}", "spec and mock task first, frozen; then the network")
+        pkg = selfimprove.write_package(c, _ask)
+        if pkg.get("status") in ("skipped", "rejected") and not pkg.get("spec"):
+            D["built"].append({"name": c.get("name") or "A rule", "status": pkg["status"], "why": pkg["why"], "gates": [],
+                               "source": {"title": c.get("title"), "url": c.get("url"), "quote": c.get("quote")}})
+            run.say(f"Not built: {c.get('name')}", pkg["why"])
+            continue
+        pkg = selfimprove.gate_package(run.home, pkg, {"sizes": B["sizes"], "seeds": B["seeds"], "steps": B["steps"]})
+        D["built"].append({k: pkg.get(k) for k in ("id", "name", "statement", "status", "why", "gates", "how", "source", "result")})
+        run.say(f"{pkg['name']}: {'kept in the library' if pkg['status'] == 'kept' else 'not kept'}", pkg.get("why", ""))
+        if pkg.get("result"):
+            D["tasks"].append(_library_task(pkg, "built this run"))
+    # rules built in earlier runs that fit this goal are measured again here, in the sandbox
+    for rule in [r for r in selfimprove.library(run.home) if r.get("status") == "kept"][:6]:
+        if any(T.get("library") == rule["id"] for T in D["tasks"]) or len([T for T in D["tasks"] if T.get("library")]) >= 2:
+            continue
+        if rule.get("kind") in br["kinds"] or any(re.search(w, run.goal, re.I) for w in rule.get("words") or []):
+            run.say(f"Testing again a rule from the library: {rule['name']}", "built by an earlier run; tested again on fresh seeds")
+            pkg = selfimprove.load_package(run.home, rule["id"])
+            pkg = selfimprove.gate_package(run.home, pkg, {"sizes": B["sizes"], "seeds": B["seeds"], "steps": B["steps"]})
+            if pkg.get("result"):
+                D["tasks"].append(_library_task(pkg, "from the library"))
+
+    # ---- per task: memory, verify, design, screen, confirm, slim, unseal ----------------------------
+    D["learned"] = []
     for tid in br["tasks"]:
         if run.stop.is_set():
             return
         task = TASKS[tid]()
+        adv = selfimprove.advice(run.home, tid, B["steps"] * task.get("steps_x", 1))
         T = {"id": tid, "name": task["name"], "summary": task["summary"], "measure": task["measure"], "holds": task["holds"],
              "shape": task["shape"], "errors": [{"key": e["key"], "label": e["label"],
                          "short": e.get("short") or {"rollout": "Rollout", "energy": "Energy drift"}.get(e["key"], e["key"])}
                         for e in task["errors"]],
              "primary": task["primary"], "checks": [], "candidates": [], "sizes": B["sizes"], "seeds": B["seeds"],
-             "steps": B["steps"] * task.get("steps_x", 1)}
+             "steps": adv["steps"], "learned": adv["notes"], "past_runs": adv["runs"]}
         steps = T["steps"]
         D["tasks"].append(T)
+        for note in adv["notes"]:
+            D["learned"].append({"task": task["name"], **note})
+        if adv["notes"]:
+            run.say(f"What earlier runs on this task taught it ({adv['runs']} run(s))", "; ".join(n["what"] for n in adv["notes"]))
 
         run.stage = "verify"
         run.say(f"Task: {task['name']}", task["summary"])
-        combos = candidates_for(task, evidence, B["candidates"])
+        combos = candidates_for(task, evidence, 16)
+        if adv["order"]:
+            known = lambda r: adv["order"].get(" + ".join(r), 0.0)       # noqa: E731
+            combos = sorted(combos, key=lambda r: -known(r))
+        skipped = [r for r in combos if " + ".join(r) in adv["skip"]]
+        if skipped and len(skipped) < len(combos):
+            combos = [r for r in combos if " + ".join(r) not in adv["skip"]]
+            T["skipped"] = [" + ".join(r) for r in skipped]
+        combos = combos[: B["candidates"]]
         built = []
         for rules in combos:
             try:
@@ -1195,11 +1282,35 @@ def _carry_out(run: Run, live: bool) -> None:
                 "It is never smaller than the candidate it is compared with.")
 
         run.stage = "measure"
+        acts = ["gru"] if task.get("plain") == "gru" else ["relu", "tanh"]
+        # the funnel: one seed, the middle size, half the steps; only the best go on to the full confirmation
+        mid = B["sizes"][len(B["sizes"]) // 2]
+        screen_steps = max(200, steps // 2)
+        if len(plans) > 2:
+            run.say("Screening every candidate cheaply", f"one seed, {mid} examples, {screen_steps} steps")
+            sb = min(measure(task, lambda: make_plain(task, at_least=biggest, act=a), [mid], 1, screen_steps)["rows"][0]["error"]
+                     for a in acts)
+            screened = []
+            for plan in plans:
+                if run.stop.is_set():
+                    return
+                got = measure(task, lambda: make_model(task, plan["rules"], plan["hidden"]), [mid], 1, screen_steps)
+                screened.append((got["rows"][0]["error"], plan))
+            screened.sort(key=lambda t: t[0])
+            k = max(2, math.ceil(len(plans) / 2))
+            keep_plans = [p for e, p in screened[:k] if e <= 3 * sb] or [screened[0][1]]
+            T["screen"] = {"size": mid, "steps": screen_steps, "baseline": sb,
+                           "rows": [{"rules": p["rules"], "error": e, "kept": p in keep_plans} for e, p in screened],
+                           "saved": (len(plans) - len(keep_plans)) * len(B["sizes"]) * B["seeds"]}
+            run.say(f"Screen: {len(keep_plans)} of {len(plans)} candidates go on to the full confirmation",
+                    f"that saves {T['screen']['saved']} full training runs")
+            plans = keep_plans
+
         run.say("Generating mock data from the task's equations and training", f"sizes {B['sizes']}, {B['seeds']} seeds, {steps} steps")
         # the conventional network is the better of two: an MLP with ReLU and one with tanh (one GRU for a
         # sequence), so a candidate cannot win merely by having the activation that suits the task
         base, keep_plain = None, {}
-        for act in (["gru"] if task.get("plain") == "gru" else ["relu", "tanh"]):
+        for act in acts:
             keep_one: Dict[str, Any] = {}
             got = measure(task, lambda: make_plain(task, at_least=biggest, act=act), B["sizes"], B["seeds"], steps,
                           stop=run.stop.is_set, keep=keep_one)
@@ -1223,25 +1334,36 @@ def _carry_out(run: Run, live: bool) -> None:
             if got.get("stopped"):
                 return
             cmp_ = compare(got["rows"], base["rows"])
-            entry = {**plan, "rows": got["rows"], **cmp_, "ms": latency_ms(keep["model"], task),
+            gates = {"valid": selfimprove.valid(got["rows"], B["sizes"], B["seeds"]),
+                     "ran": {"pass": True, "why": "built-in rule: its construction is the network"},
+                     "paired": selfimprove.paired(got["rows"], base["rows"])}
+            entry = {**plan, "rows": got["rows"], **cmp_, "ms": latency_ms(keep["model"], task), "gates": gates,
                      "holds": {r: violation(r, keep["model"], task) for r in plan["rules"]}}
             T["candidates"].append(entry)
-            kept[i] = keep["model"]
+            kept[i] = keep
             run.say(f"{' + '.join(plan['rules'])}: error {got['rows'][-1]['error']:.4g}, "
                     f"{cmp_['gain']}x the conventional network's accuracy on average",
-                    f"won at sizes {cmp_['wins'] or 'none'}; lost at {cmp_['losses'] or 'none'}")
+                    f"won at sizes {cmp_['wins'] or 'none'}; lost at {cmp_['losses'] or 'none'}; paired: {gates['paired']['why']}")
 
-        # the winner: must win beyond the spread at half the sizes or more, then the largest average gain
+        # the winner: ahead beyond the spread at half the sizes or more and behind at none, and through all three
+        # gates (every measurement valid, its code ran, ahead in a paired test); then the largest average gain
         need = math.ceil(len(B["sizes"]) / 2)
-        eligible = [i for i, c in enumerate(T["candidates"]) if len(c["wins"]) >= need and not c["losses"]]
+        eligible = [i for i, c in enumerate(T["candidates"]) if len(c["wins"]) >= need and not c["losses"]
+                    and all(g["pass"] for g in c["gates"].values())]
+        near = [i for i, c in enumerate(T["candidates"]) if len(c["wins"]) >= need and not c["losses"] and i not in eligible]
+        for i in near:
+            failed = [k for k, g in T["candidates"][i]["gates"].items() if not g["pass"]]
+            run.say(f"{' + '.join(T['candidates'][i]['rules'])} looked like a winner but failed a gate",
+                    "; ".join(T["candidates"][i]["gates"][k]["why"] for k in failed))
         T["winner"] = max(eligible, key=lambda i: T["candidates"][i]["gain"]) if eligible else None
 
         run.stage = "slim"
         if T["winner"] is not None:
             win = T["candidates"][T["winner"]]
             target = base["rows"][-1]["error"] - base["rows"][-1]["spread"]
-            slim = {"hidden": win["hidden"], "params": win["params"], "error": win["rows"][-1]["error"], "ms": win["ms"]}
-            best_model = kept[T["winner"]]
+            full = win["rows"][-1]["error"]
+            slim = {"hidden": win["hidden"], "params": win["params"], "error": full, "ms": win["ms"]}
+            best_model = kept[T["winner"]]["model"]
             for h in (16, 8, 4):
                 if run.stop.is_set():
                     return
@@ -1251,20 +1373,33 @@ def _carry_out(run: Run, live: bool) -> None:
                 if got.get("stopped"):
                     return
                 row = got["rows"][0]
-                if row["error"] + row["spread"] < target:
+                if row["error"] + row["spread"] < target and not (adv["slim_floor"] and row["error"] > 1.3 * full):
                     slim = {"hidden": h, "params": count(keep["model"]), "error": row["error"], "ms": latency_ms(keep["model"], task)}
                     best_model = keep["model"]
                 else:
                     break
             slim["smaller"] = round(T["baseline"]["params"] / slim["params"], 1)
             slim["faster"] = round(T["baseline"]["ms"] / max(slim["ms"], 1e-6), 2)
+            slim["cost"] = round(slim["error"] / max(full, 1e-12), 2)
             T["slim"] = slim
             torch.save({"state": best_model.state_dict(), "task": tid, "rules": win["rules"], "hidden": slim["hidden"]},
                        run.home / f"{run.id}-{tid}.pt")
             run.say(f"Slimmed to {slim['params']:,} weights ({slim['smaller']}x smaller than the conventional network) "
                     "and still ahead of it", f"hidden width {slim['hidden']}; one pass over 1,000 examples takes {slim['ms']} ms")
         else:
-            run.say("No candidate beat the conventional network beyond the spread across seeds", "Nothing to slim.")
+            run.say("No candidate beat the conventional network and passed every gate", "Nothing to slim.")
+
+        # the sealed split: opened once, after every decision, for every network that was confirmed
+        run.stage = "unseal"
+        seal = task["sealed"]
+
+        T["sealed"] = unseal(task["sealed"], keep_plain, kept, B["sizes"])
+        if T["winner"] is not None and T["sealed"]["candidates"].get(str(T["winner"])):
+            w = T["sealed"]["candidates"][str(T["winner"])]
+            T["sealed"].update(winner=w["error"], ratio=w["ratio"], ratios=w["ratios"], confirms=w["confirms"])
+            run.say("Sealed test: " + ("the win carries over" if w["confirms"] else "the win does NOT carry over"),
+                    f"{w['ratio']}x the conventional network's accuracy on data no decision looked at, averaged over the sizes "
+                    f"(on the visible data, {T['candidates'][T['winner']]['gain']}x)")
         try:
             run.save()
         except OSError:
@@ -1279,7 +1414,54 @@ def _carry_out(run: Run, live: bool) -> None:
     # ---- report ------------------------------------------------------------------------------
     run.stage = "report"
     D.update(verdict_of(D))
+    try:
+        n = selfimprove.record(run.home, run.id, {"tasks": [T for T in D["tasks"] if not T.get("library")]})
+        D["remembered"] = n
+    except OSError:
+        pass
     run.say(D["verdict"])
+
+
+def unseal(seal: Callable, keep_plain: Dict[str, Any], kept: Dict[int, Dict[str, Any]], sizes: List[int]) -> Dict[str, Any]:
+    """Open the sealed split once, after every decision: every confirmed network, at every size and seed.
+    A win is confirmed when, averaged over the sizes as the visible gain is, it is still ahead."""
+    def errs(k):
+        return {n: [seal(m, sd) for sd, m in k.get("by_size", {}).get(n, [])] for n in sizes}
+    base = errs(keep_plain)
+    mean = lambda v: sum(v) / len(v) if v else None          # noqa: E731
+    out = {"baseline": mean(base[sizes[-1]]), "baseline_by_size": {str(n): mean(base[n]) for n in sizes}, "candidates": {}}
+    for i, k in kept.items():
+        e = errs(k)
+        ratios = [mean(base[n]) / max(mean(e[n]), 1e-12) for n in sizes if e[n] and base[n]]
+        if not ratios:
+            continue
+        g = math.exp(sum(math.log(max(r, 1e-12)) for r in ratios) / len(ratios))
+        out["candidates"][str(i)] = {"error": mean(e[sizes[-1]]), "by_size": {str(n): mean(e[n]) for n in sizes},
+                                     "ratios": [round(r, 2) for r in ratios], "ratio": round(g, 2), "confirms": g > 1.0}
+    return out
+
+
+def _library_task(pkg: Dict[str, Any], origin: str) -> Dict[str, Any]:
+    """A rule the agent wrote, measured in the sandbox, in the shape of any other task in the report."""
+    res = pkg["result"]
+    gates = {g["id"]: g for g in pkg.get("gates") or []}
+    cand = {"rules": [pkg["id"]], "hidden": 32, "params": res["params"], "rows": res["rows"], "true": [pkg["id"]], "untrue": [],
+            "wins": res["wins"], "losses": res["losses"], "gain": res["gain"], "ratios": res["ratios"],
+            "reaches_at": res["reaches_at"], "data_saving": res["data_saving"], "ms": None, "holds": {pkg["id"]: 0.0},
+            "gates": {"valid": gates.get("valid", {"pass": False, "why": "not measured"}),
+                      "ran": gates.get("beacon", {"pass": False, "why": "not measured"}),
+                      "paired": {**res.get("paired", {}), **({"pass": gates["paired"]["pass"]} if "paired" in gates else {})}}}
+    sealed = res.get("sealed") or {}
+    return {"id": "lib_" + pkg["id"], "library": pkg["id"], "origin": origin, "rule_name": pkg["name"],
+            "name": f"New rule: {pkg['name']}", "summary": pkg.get("statement") or "",
+            "measure": "error on 2,000 fresh examples of the rule's own mock task", "holds": [pkg["id"]], "shape": res["shape"],
+            "errors": [{"key": "rmse", "label": "error on 2,000 fresh examples", "short": "rmse"}], "primary": "rmse",
+            "checks": [], "candidates": [cand], "sizes": res["sizes"], "seeds": res["seeds"], "steps": res["steps"],
+            "baseline": {"params": res["baseline"]["params"], "kind": "MLP on the flattened input (the better of ReLU and tanh)",
+                         "rows": res["baseline"]["rows"], "ms": None, "breaks": {}},
+            "winner": 0 if pkg.get("status") == "kept" else None, "rule_gates": pkg.get("gates") or [],
+            "sealed": {"baseline": sealed.get("baseline"), "winner": sealed.get("candidate"), "confirms": sealed.get("confirms"),
+                       "ratio": sealed.get("ratio"), "ratios": sealed.get("ratios"), "candidates": {}}}
 
 
 def _few(ns: List[int]) -> str:
@@ -1289,7 +1471,7 @@ def _few(ns: List[int]) -> str:
 
 def verdict_of(D: Dict[str, Any]) -> Dict[str, Any]:
     """The plain sentences at the top of the report, worked out from the numbers and nothing else."""
-    lines, won = [], 0
+    lines, won, unconfirmed = [], 0, 0
     for T in D["tasks"]:
         if T.get("winner") is None:
             best = max(T["candidates"], key=lambda c: c["gain"]) if T["candidates"] else None
@@ -1300,20 +1482,40 @@ def verdict_of(D: Dict[str, Any]) -> Dict[str, Any]:
             lines.append(f"{T['name']}: no rule-built network stayed ahead of the conventional one"
                          + (f" (the closest, {' + '.join(best['rules'])}, averaged {best['gain']}x{where})." if best else "."))
             continue
-        won += 1
-        c, s = T["candidates"][T["winner"]], T["slim"]
+        c = T["candidates"][T["winner"]]
+        sealed = T.get("sealed") or {}
+        if sealed.get("confirms") is False:
+            unconfirmed += 1
+        else:
+            won += 1
+        carry = ("" if sealed.get("confirms") is None else
+                 f" On the sealed split it was {sealed['ratio']}x as accurate." if sealed["confirms"] else
+                 " On the sealed split it did not carry over.")
+        if T.get("library"):
+            lines.append(f"{T['name']} ({T['origin']}): kept in the library, {c['gain']}x more accurate on average than the "
+                         f"conventional network on its own mock task.{carry}")
+            continue
+        s = T["slim"]
         saving = (f" It reaches with {c['reaches_at']} examples what the conventional network needs {T['sizes'][-1]} for."
                   if c.get("reaches_at") and c["reaches_at"] < T["sizes"][-1] else "")
         speed = (f"{s['faster']}x faster to run" if s["faster"] >= 1.15 else
                  f"{round(1 / max(s['faster'], 1e-6), 1)}x slower to run" if s["faster"] <= 0.87 else "about as fast to run")
         lines.append(f"{T['name']}: built on {' + '.join(c['rules'])}, {c['gain']}x more accurate on average, "
-                     f"{s['smaller']}x smaller and {speed}.{saving}")
+                     f"{s['smaller']}x smaller and {speed}.{saving}{carry}")
     reading = ("No paper was read: the search could not be reached, so the rules came from this lab's own library."
                if not D.get("reachable") else
                f"{D.get('papers_read', 0)} papers were looked at and {len(D['cards'])} rule cards came back"
                + (" (matched by vocabulary: no model is connected)." if D.get("mode") != "live" else "."))
     head = (f"A rule-built network won on {won} of {len(D['tasks'])} mock tasks." if won else
             "No rule-built network won on these mock tasks.")
+    if unconfirmed:
+        head += (f" {unconfirmed} more {'was' if unconfirmed == 1 else 'were'} ahead on the visible data but not on the sealed "
+                 "split, and {} not counted.".format("is" if unconfirmed == 1 else "are"))
+    kept = [b for b in D.get("built") or [] if b.get("status") == "kept"]
+    if D.get("built"):
+        reading += (f" It wrote {len(D['built'])} new rule(s); {len(kept)} passed every gate and joined the library."
+                    if any(b.get("status") != "waiting" for b in D["built"]) else
+                    f" {len(D['built'])} rule(s) it read wait for a model to write them.")
     return {"verdict": head, "lines": lines, "reading": reading, "won": won}
 
 
@@ -1324,7 +1526,7 @@ def verdict_of(D: Dict[str, Any]) -> Dict[str, Any]:
 def _winner(run_id: str, task_id: str = ""):
     d = read(run_id)
     for T in d.get("tasks") or []:
-        if T.get("winner") is not None and (not task_id or T["id"] == task_id):
+        if T.get("winner") is not None and not T.get("library") and (not task_id or T["id"] == task_id):
             return d, T, T["candidates"][T["winner"]]
     raise ValueError("This run has no winning model to hand over.")
 

@@ -1,5 +1,45 @@
 # Changelog
 
+## 4.48.0
+
+- **The super agent improves its own toolkit.** When the papers state a rule
+  the library cannot build, the agent now writes it: first a spec (how far a
+  network is from obeying the rule, as a number) and a mock task the rule is
+  true of, which are then frozen; then a network written against the frozen
+  spec. The rule joins the library only through every gate, and later runs
+  whose goals fit it test it again instead of rewriting it.
+- **Its code cannot reach out.** Agent-written code runs only in a separate
+  process, after a whitelist check: no imports, no files, no hidden
+  attributes, no getattr or eval, nothing from torch that saves, loads or
+  compiles. A package can only be written inside its own library folder.
+- **Gates, after Raven's evolver.** A rule it wrote must pass eleven: allowed
+  code; spec unchanged since it was frozen; loads; the spec catches an
+  ordinary network; the task obeys its own rule and is not trivial; the
+  network holds the rule with random weights; its code runs and its weights
+  learn (so a network that holds the rule by outputting nothing fails); it
+  can learn the task; every measurement valid; ahead of the conventional
+  network in a paired test; and ahead on the sealed split. Every built-in
+  winner must now also pass three: every measurement valid, its code ran,
+  and ahead in a one-sided paired t-test over every size and seed.
+- **A sealed split.** Every mock task has data from a seed stream that no
+  decision reads. It is opened once, after the winner is chosen, at every
+  size, and says whether the win carries over. A win it does not confirm is
+  not counted in the headline.
+- **A cheap screen.** Candidates are screened with one seed, the middle size
+  and half the steps; only the best go on to the full confirmation.
+- **Memory across runs.** Every finished run is filed by what happened and
+  why (won, helped only with little data, cost accuracy, not true of the
+  task, slimming cost accuracy, not confirmed on the sealed split). The next
+  run on the same task tries proven designs first, skips designs that lost
+  twice and never won, trains everything longer (the conventional network
+  too) when a true rule helped only with little data, and stops slimming
+  before it costs too much accuracy. Each change is shown with its reason.
+- The report and its explanation cover all of it: rules it wrote with their
+  gates, the screen, the sealed result by size, the gate ticks on every
+  candidate, and what it learned. The Super agent page lists the rule
+  library.
+- `tests/test_superagent.py`: 16 checks (6 new).
+
 ## 4.47.0
 
 - **Saathi as a connector for Claude, and Claude Duet.** Turn it on in

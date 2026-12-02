@@ -744,8 +744,15 @@ pick one from Radar, choose how much work it may do, and press Start.
    (`superexplain.py`). Nothing was trained on the goal's own data, and the
    report says so.
 
-A candidate wins a size only beyond the spread across seeds, and the report
-says so when nothing wins. `python tests/test_superagent.py` checks the rules,
+7. **Improve itself.** Rules it read and could not build, it writes: a
+   frozen spec and mock task, then a network, run only in a separate checked
+   process and kept only through eleven gates (`selfimprove.py`). Each run
+   also screens cheaply before confirming, opens a sealed split once at the
+   end, and files what happened so the next run on the same task does better.
+
+A candidate wins a size only beyond the spread across seeds, passes three
+gates (valid measurements, its code ran, a paired test), and the report says
+so when nothing wins or when a win does not carry over to the sealed split. `python tests/test_superagent.py` checks the rules,
 the comparison and a whole run.
 
 ## Blocks: the plug-in system

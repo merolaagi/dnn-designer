@@ -3078,6 +3078,12 @@ td{border-bottom-color:var(--paper-3)!important}
 .sa-verdict ul{margin:8px 0 0;padding-left:18px}
 .sa-verdict li{margin:3px 0}
 .sa-verdict p{margin:8px 0 0;color:var(--muted);font-size:13.5px}
+.sa td small.sa-gates{display:flex;gap:10px;margin-top:3px}
+.sa-gates span{font-size:11.5px;white-space:nowrap}.sa-gates .ok{color:#1f8a4c}.sa-gates .no{color:#c0392b;font-weight:600}
+.sa-seal{border-left:3px solid #3f9a70;padding:6px 0 6px 12px;margin:12px 0;font-size:14px}
+.sa-seal.bad{border-left-color:#d0524a}
+.sa-learned{border:1px solid var(--paper-3);border-radius:12px;padding:10px 14px;margin:10px 0;font-size:13.5px;background:var(--paper)}
+.sa-learned ul{margin:4px 0 0;padding-left:18px}
 .sa-ex table{table-layout:fixed}
 .sa-ex th:nth-child(1){width:34%}.sa-ex th:nth-child(2){width:33%}
 .sa-ex td{font-size:13.5px;line-height:1.55}
@@ -8870,6 +8876,7 @@ async function renderSuperPage(){
     </div>
     <div id="saRun"></div>
     <div id="saRuns"></div>
+    <div id="saRuleLib"></div>
     <div id="saLib"></div>
   </div>`;
   const begin = async pick => {
@@ -8887,7 +8894,7 @@ async function renderSuperPage(){
   const running = saOverview.runs.find(r => r.status === "running");
   if (running) saOpen = running.id;
   else if (!saOpen && saOverview.runs.length) saOpen = saOverview.runs[0].id;
-  saRunsList(); saLibrary();
+  saRunsList(); saLibrary(); saRuleLibrary();
   if (saOpen) saPoll();
 }
 
@@ -8902,6 +8909,18 @@ function saRunsList(){
 }
 
 function ago2(s){ return s == null ? "" : s < 90 ? Math.round(s) + " s" : Math.round(s / 60) + " min"; }
+
+function saRuleLibrary(){
+  const lib = (saOverview && saOverview.library) || [];
+  const host = $("saRuleLib"); if (!host) return;
+  host.innerHTML = `<h2>Rule library</h2><p class="sa-note" style="margin-top:0">Rules the agent wrote itself. A rule is kept only when it passes every gate;
+    later runs whose goals fit it test it again. ${saOverview.memory ? `Its memory holds ${saOverview.memory} results from earlier runs.` : "Its memory is empty: no run has finished yet."}</p>${
+    lib.length ? `<table><thead><tr><th>Rule</th><th>Status</th><th>Gates</th><th>Read in</th></tr></thead><tbody>${lib.map(r => `<tr><td><b>${alEsc(r.name || r.id)}</b><small>${alEsc(r.statement || "")}</small></td>
+      <td>${r.status === "kept" ? '<span class="sa-chip ok" style="margin-left:0">kept</span>' : `<span class="sa-chip bad" style="margin-left:0">${alEsc(r.status)}</span><small>${alEsc(r.why || "")}</small>`}</td>
+      <td>${(r.gates || []).filter(g => g.pass).length} of ${(r.gates || []).length}</td>
+      <td>${r.source && r.source.title ? `<a href="${alEsc(r.source.url || "")}" target="_blank" rel="noopener">${alEsc(r.source.title)}</a>` : ""}</td></tr>`).join("")}</tbody></table>`
+      : `<p class="sa-note">Empty so far. With a model connected, a run writes the rules it read and could not build.</p>`}`;
+}
 
 function saLibrary(){
   const o = saOverview; if (!o) return;
@@ -8952,6 +8971,31 @@ function saChart(T){
     <figcaption>Error against the number of training examples, both on log scales; lower is better. Measured as the ${alEsc(T.measure)}.</figcaption></figure>`;
 }
 
+function saGates(c){
+  const g = c.gates || {};
+  const names = {valid: "valid", ran: "ran", paired: "paired"};
+  const keys = Object.keys(names).filter(k => g[k]);
+  if (!keys.length) return "";
+  return `<small class="sa-gates">${keys.map(k => `<span class="${g[k].pass ? "ok" : "no"}" title="${alEsc(g[k].why || "")}">${g[k].pass ? "✓" : "✗"} ${names[k]}</span>`).join("")}</small>`;
+}
+
+function saGateTable(gates){
+  return `<table><thead><tr><th>Gate</th><th>Result</th></tr></thead><tbody>${(gates || []).map(g =>
+    `<tr><td><b>${alEsc(g.name)}</b></td><td>${g.pass ? '<span class="sa-chip ok" style="margin-left:0">passed</span>' : '<span class="sa-chip bad" style="margin-left:0">failed</span>'} ${alEsc(g.why || "")}</td></tr>`).join("")}</tbody></table>`;
+}
+
+function saBuilt(d){
+  const b = d.built || [];
+  if (!b.length) return "";
+  return `<h2>Rules it wrote</h2><p class="sa-note" style="margin-top:0">Rules the papers state and the library could not build. For each, the agent wrote a spec and a mock task first,
+    which were frozen, then a network against them. Its code runs only in a separate process, after a whitelist check.</p>${
+    b.map(r => `<h3>${alEsc(r.name || "A rule")}<span class="sa-chip ${r.status === "kept" ? "ok" : r.status === "waiting" ? "" : "bad"}">${
+      {kept: "kept in the library", waiting: "waiting for a model", rejected: "not kept", skipped: "not buildable"}[r.status] || alEsc(r.status)}</span></h3>
+      <p>${alEsc(r.statement || "")}${r.how ? ` <span class="quote">How the network holds it: ${alEsc(r.how)}</span>` : ""}</p>
+      ${r.source && r.source.title ? `<p class="quote">Read in <a href="${alEsc(r.source.url || "")}" target="_blank" rel="noopener">${alEsc(r.source.title)}</a>${r.source.quote ? `: “${alEsc(r.source.quote)}”` : ""}</p>` : ""}
+      ${(r.gates || []).length ? saGateTable(r.gates) : `<p class="sa-note">${alEsc(r.why || "")}</p>`}`).join("")}`;
+}
+
 function saTask(d, T){
   const names = Object.fromEntries((d.rules || []).map(r => [r.id, r.name]));
   const extra = T.errors.filter(e => e.key !== T.primary);
@@ -8961,21 +9005,41 @@ function saTask(d, T){
   const head = `<tr><th>Network</th><th class="r">Weights</th>${T.sizes.map(n => `<th class="r">n = ${n}</th>`).join("")}${
     extra.map(e => `<th class="r" title="${alEsc(e.label)}">${alEsc(e.short || e.key)}</th>`).join("")}<th class="r">Against it</th><th class="r">1,000 rows</th></tr>`;
   const base = T.baseline ? `<tr class="base"><td>Conventional<small>${alEsc(T.baseline.kind)}</small></td><td class="r">${(T.baseline.params || 0).toLocaleString()}</td>${
-    errs(T.baseline.rows)}${more(T.baseline.rows)}<td class="r">1×</td><td class="r">${T.baseline.ms != null ? T.baseline.ms + " ms" : "…"}</td></tr>` : "";
+    errs(T.baseline.rows)}${more(T.baseline.rows)}<td class="r">1×</td><td class="r">${T.baseline.ms != null ? T.baseline.ms + " ms" : "—"}</td></tr>` : "";
   const cands = T.candidates.map((c, i) => `<tr class="${i === T.winner ? "win" : ""}"><td><b>${alEsc(saRules(c.rules))}</b>${
       i === T.winner ? '<span class="sa-chip ok">winner</span>' : c.losses.length ? '<span class="sa-chip bad">lost</span>' : c.wins.length ? '<span class="sa-chip warn">partial</span>' : '<span class="sa-chip">no difference</span>'}${
-      c.untrue.length ? `<small>${alEsc(c.untrue.map(r => names[r] || r).join(", "))}: not true of this task</small>` : ""}</td>
-    <td class="r">${c.params.toLocaleString()}</td>${errs(c.rows)}${more(c.rows)}<td class="r">${c.gain}×</td><td class="r">${c.ms} ms</td></tr>`).join("");
+      c.untrue.length ? `<small>${alEsc(c.untrue.map(r => names[r] || r).join(", "))}: not true of this task</small>` : ""}${saGates(c)}</td>
+    <td class="r">${c.params.toLocaleString()}</td>${errs(c.rows)}${more(c.rows)}<td class="r">${c.gain}×</td><td class="r">${c.ms != null ? c.ms + " ms" : "—"}</td></tr>`).join("");
   const breaks = T.baseline && T.baseline.breaks ? Object.entries(T.baseline.breaks).filter(([, v]) => v != null) : [];
   const win = T.winner != null ? T.candidates[T.winner] : null;
   const q = `?task=${encodeURIComponent(T.id)}`;
-  return `<h3>${alEsc(T.name)}</h3><p>${alEsc(T.summary)}</p>
+  const sealed = T.sealed || {};
+  const sealedLine = sealed.confirms == null ? "" : `<div class="sa-seal ${sealed.confirms ? "ok" : "bad"}"><b>Sealed test${
+      sealed.confirms ? ": the win carries over" : ": the win does not carry over"}.</b> On 2,000 examples per size that no decision looked at, the winner
+      was ${sealed.ratio}× as accurate as the conventional network, averaged over the sizes${
+      (sealed.ratios || []).length ? ` (${sealed.ratios.map((r, i) => `${r}× at n = ${T.sizes[i]}`).join(", ")})` : ""}; on the visible data it was ${
+      T.winner != null ? T.candidates[T.winner].gain : "—"}×.</div>`;
+  const learned = (T.learned || []).length ? `<div class="sa-learned"><b>From ${T.past_runs} earlier run${T.past_runs === 1 ? "" : "s"} on this task</b><ul>${
+      T.learned.map(n => `<li>It ${alEsc(n.what)}: ${alEsc(n.why)}.</li>`).join("")}</ul></div>` : "";
+  const screen = T.screen ? `<details class="more"><summary>Screen: ${T.screen.rows.filter(r => r.kept).length} of ${T.screen.rows.length} candidates went on to the full confirmation (saved ${T.screen.saved} training runs)</summary>
+      <table><thead><tr><th>Candidate</th><th class="r">Screen error</th><th></th></tr></thead><tbody>
+      <tr class="base"><td>Conventional</td><td class="r">${saNum(T.screen.baseline)}</td><td></td></tr>${
+      T.screen.rows.map(r => `<tr><td>${alEsc(saRules(r.rules))}</td><td class="r">${saNum(r.error)}</td><td>${r.kept ? '<span class="sa-chip ok">went on</span>' : '<span class="sa-chip">screened out</span>'}</td></tr>`).join("")}
+      </tbody></table><div class="sa-cap">One seed, ${T.screen.size} examples, ${T.screen.steps.toLocaleString()} steps.${
+      (T.skipped || []).length ? ` Skipped from memory before the screen: ${alEsc(T.skipped.join("; "))}.` : ""}</div></details>` : "";
+  const ruleGates = (T.rule_gates || []).length ? `<details class="more"><summary>The rule's own gates (${T.rule_gates.filter(g => g.pass).length} of ${T.rule_gates.length} passed)</summary>${saGateTable(T.rule_gates)}</details>` : "";
+  return `<h3>${alEsc(T.name)}${T.origin ? `<span class="sa-chip">${alEsc(T.origin)}</span>` : ""}</h3><p>${alEsc(T.summary)}</p>
+    ${learned}
     ${T.candidates.length ? saChart(T) : ""}
     <table><thead>${head}</thead><tbody>${base}${cands}</tbody></table>
     <div class="sa-cap">Each number is the mean over ${T.seeds} seeds after ${T.steps.toLocaleString()} training steps. “Against it” is the conventional
       network's error divided by this one's, averaged over the sizes: above 1× is better. A network is the winner only if it is ahead
-      beyond the spread across seeds at half the sizes or more, and behind at none.${extra.length ? " " + extra.map(e => `${alEsc(e.short || e.key)}: ${alEsc(e.label)}, at the largest size`).join("; ") + "." : ""}</div>
-    ${win && T.slim ? `<p><b>Slimmed.</b> Shrunk to ${T.slim.params.toLocaleString()} weights (hidden width ${T.slim.hidden}), ${T.slim.smaller}× smaller than the conventional
+      beyond the spread across seeds at half the sizes or more, and behind at none, and passes three gates: every measurement valid,
+      its code ran, and ahead in a paired test over every size and seed.${extra.length ? " " + extra.map(e => `${alEsc(e.short || e.key)}: ${alEsc(e.label)}, at the largest size`).join("; ") + "." : ""}</div>
+    ${sealedLine}${screen}${ruleGates}
+    ${T.library ? `<p class="sa-note">This rule's code was written by the agent and runs only in a separate, checked process, so it is not offered on the canvas yet.</p>` : ""}
+    ${win && T.slim ? `<p><b>Slimmed.</b> ${T.slim.params < win.params ? `Shrunk to ${T.slim.params.toLocaleString()} weights (hidden width ${T.slim.hidden})`
+      : `It could not be made smaller and stay ahead, so it keeps ${T.slim.params.toLocaleString()} weights`}, ${T.slim.smaller}× smaller than the conventional
       network, with error ${saNum(T.slim.error)} against its ${saNum(last(T.baseline.rows).error)}. One pass over 1,000 rows takes ${T.slim.ms} ms against ${T.baseline.ms} ms${
       win.rules.includes("energy") ? " (a motion read off an energy needs a derivative on every pass, which is why it is slower to run)" : ""}.</p>
       <div class="sa-hand"><button class="sa-btn go" data-canvas="${alEsc(T.id)}">Open on the canvas</button>
@@ -9005,6 +9069,7 @@ function saExplain(d){
 }
 
 function saDraw(d){
+  const unbuilt = (d.unbuilt || []).filter(c => !c.in_library);
   const at = d.stages.findIndex(s => s.id === d.stage);
   const done = d.status === "done";
   const steps = d.stages.map((s, i) => `<div class="${done || i < at ? "done" : i === at ? "cur" : ""}">${alEsc(s.name)}</div>`).join("");
@@ -9021,8 +9086,9 @@ function saDraw(d){
     ${(d.cards || []).length ? `<details class="more"><summary>The ${d.cards.length} rule cards the assistants brought back</summary><table><thead><tr><th>Rule</th><th>The words that state it</th><th>Read in</th></tr></thead><tbody>${
       d.cards.map(c => `<tr><td><b>${alEsc(((d.rules || []).find(r => r.id === c.rule) || {}).name || c.rule)}</b><small>${c.by === "model" ? "read by the model" : "matched by vocabulary"}</small></td>
         <td class="quote">“${alEsc(c.quote)}”</td><td><a href="${alEsc(c.url)}" target="_blank" rel="noopener">${alEsc(c.title)}</a> ${alEsc(c.year || "")}</td></tr>`).join("")}</tbody></table></details>` : ""}
-    ${(d.unbuilt || []).length ? `<details class="more"><summary>${d.unbuilt.length === 1 ? "1 rule was" : d.unbuilt.length + " rules were"} read that it cannot build in yet</summary><table><thead><tr><th>Rule</th><th>How it might be built</th><th>Read in</th></tr></thead><tbody>${
-      d.unbuilt.map(c => `<tr><td><b>${alEsc(c.name || "A rule")}</b><small>${alEsc(c.statement || "")}</small></td><td>${alEsc(c.build || "")}</td>
+    ${unbuilt.length ? `<details class="more"><summary>${unbuilt.length === 1 ? "1 rule was" : unbuilt.length + " rules were"} read that the library cannot build yet${
+      (d.built || []).length ? " (see Rules it wrote)" : ""}</summary><table><thead><tr><th>Rule</th><th>How it might be built</th><th>Read in</th></tr></thead><tbody>${
+      unbuilt.map(c => `<tr><td><b>${alEsc(c.name || "A rule")}</b><small>${alEsc(c.statement || "")}</small></td><td>${alEsc(c.build || "")}</td>
         <td><a href="${alEsc(c.url)}" target="_blank" rel="noopener">${alEsc(c.title)}</a></td></tr>`).join("")}</tbody></table></details>` : ""}` : "";
   const log = (d.log || []).slice(done ? -200 : -7).map(l => `<div><i>${ago2(l.at)}</i><span>${alEsc(l.text)}${l.detail ? `<small>${alEsc(l.detail)}</small>` : ""}</span></div>`).join("");
   $("saRun").innerHTML = `
@@ -9036,6 +9102,7 @@ function saDraw(d){
     ${done ? "" : `<div class="sa-log">${log}</div>`}
     ${d.status !== "running" ? saExplain(d) : ""}
     ${(d.tasks || []).length ? `<h2>What was built and measured</h2>${d.tasks.map(T => saTask(d, T)).join("")}` : ""}
+    ${saBuilt(d)}
     ${swarm ? `<h2>Research swarm</h2><div class="sa-swarm">${swarm}</div>` : ""}
     ${rules}
     ${done ? `<details class="more"><summary>Everything it did, in order</summary><div class="sa-log">${log}</div></details>` : ""}`;

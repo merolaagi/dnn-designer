@@ -172,7 +172,9 @@ def _task_findings(d, T, names) -> List[Dict[str, Any]]:
                  f"It is {round(1 / max(faster, 1e-9), 1)}× slower to run" + (f", because {why}." if why else ".")
                  if faster <= 0.87 else "It runs about as fast.")
         out.append({"id": f"{tid}.size", "about": about, "tone": "good" if faster >= 0.87 else "caution",
-                    "finding": f"Slimmed to {slim['params']:,} weights against the conventional network's {base['params']:,} "
+                    "finding": (f"Slimmed to {slim['params']:,} weights" if slim["params"] < win["params"] else
+                                f"It could not be made smaller and stay ahead; it has {slim['params']:,} weights")
+                               + f" against the conventional network's {base['params']:,} "
                                f"({slim['smaller']}× smaller). One pass over 1,000 rows takes {_n(slim['ms'])} ms against {_n(base.get('ms'))} ms.",
                     "means": f"The rule lets a far smaller network do the job, which makes it cheaper to store and to train. {speed}",
                     "scope": (f"Slimming gave up accuracy: the slimmed network's error is {_n(slim['error'])}, {cost:.1f}× the full-size "
@@ -182,6 +184,47 @@ def _task_findings(d, T, names) -> List[Dict[str, Any]]:
                               f"The slimmed network kept the full-size winner's accuracy ({_n(slim['error'])} against {_n(full)}). ")
                              + "\"Smaller\" counts weights only. The times are for this machine's processor and are tiny for both; "
                                "they matter only if the model runs many millions of times."})
+
+    # ---- the sealed split ------------------------------------------------------------------------
+    sealed = T.get("sealed") or {}
+    if win and sealed.get("confirms") is not None:
+        ok = sealed["confirms"]
+        out.append({"id": f"{tid}.sealed", "about": about, "tone": "good" if ok else "bad",
+                    "finding": f"On the sealed split (2,000 examples per size, from data no decision looked at) the winner was "
+                               f"{sealed['ratio']}× as accurate as the conventional network, averaged over the sizes"
+                               + (f" ({', '.join(f'{r}×' for r in sealed['ratios'])} at n = {_join(sizes)})" if sealed.get("ratios") else "")
+                               + f", against {win['gain']}× on the visible data.",
+                    "means": ("The win carries over to data the run never looked at, so it is not an artefact of picking the best of "
+                              "several candidates on the same data." if ok else
+                              "The win did not carry over. Picking the best of several candidates on the same data made it look better "
+                              "than it is: treat it as unproven, and the memory files it as a win that was not confirmed."),
+                    "scope": "Same mock task, fresh draws from a seed stream that is opened only once. It says nothing about a different "
+                             "kind of data, such as the goal's own."})
+
+    # ---- gates a near-winner failed ----------------------------------------------------------------
+    need = -(-len(sizes) // 2)
+    for c in cands:
+        g = c.get("gates") or {}
+        failed = [k for k, v in g.items() if not v.get("pass")]
+        if c is not win and failed and len(c.get("wins") or []) >= need and not c.get("losses"):
+            out.append({"id": f"{tid}.gate.{_rules(c)}", "about": about, "tone": "caution",
+                        "finding": f"{_rules(c)} was ahead at enough sizes but failed a gate: "
+                                   + "; ".join(f"{GATE_NAME.get(k, k)} ({g[k].get('why', '')})" for k in failed) + ".",
+                        "means": GATE_MEANS.get(failed[0], "It was not counted as a winner."),
+                        "scope": "The paired gate works at the 5% level: about one chance lead in twenty still passes, and a real but "
+                                 "small advantage can fail it with only a few seeds. More seeds settle it either way."})
+
+    # ---- the funnel --------------------------------------------------------------------------------
+    sc = T.get("screen")
+    if sc:
+        out_ = [r for r in sc["rows"] if not r["kept"]]
+        out.append({"id": f"{tid}.screen", "about": about, "tone": "neutral",
+                    "finding": f"{len(sc['rows'])} candidates were screened cheaply (one seed, {sc['size']} examples, {sc['steps']:,} steps); "
+                               f"{len(sc['rows']) - len(out_)} went on to the full confirmation, saving {sc['saved']} full training runs.",
+                    "means": "Most of a run's time goes to the full confirmation; the screen spends it only on candidates with a chance. "
+                             + (f"Screened out: {_join([_rules(r) for r in out_])}." if out_ else ""),
+                    "scope": "A design that is slow to start can be screened out wrongly, because the screen trains for half the steps "
+                             "with one seed. Nothing screened out was compared with the conventional network in full."})
 
     # ---- second measures: outside the range, conserved quantities --------------------------------
     for e in T.get("errors") or []:
@@ -218,6 +261,15 @@ def _task_findings(d, T, names) -> List[Dict[str, Any]]:
     return out
 
 
+GATE_NAME = {"valid": "every measurement valid", "ran": "its code ran", "paired": "ahead in a paired test"}
+GATE_MEANS = {
+    "paired": "Its lead was not consistent: matched seed by seed and size by size, it was ahead too rarely, or by too little, "
+              "to rule out luck. It was not counted as a winner.",
+    "valid": "Some of its measurements blew up or were missing, so its average cannot be trusted. It was not counted as a winner.",
+    "ran": "The code that was supposed to do the work did not run or did not learn, so whatever it won, it did not win with "
+           "the rule. It was not counted as a winner.",
+}
+
 EXTRA_MEANS = {
     "outside": "Outside the range it was trained on, the rule-built network is {x}× more accurate: a rule keeps holding where there were no examples.",
     "rollout": "Followed forward step by step, its predicted path stays {x}× closer to the true one.",
@@ -240,6 +292,7 @@ def findings(d: Dict[str, Any]) -> List[Dict[str, Any]]:
 
     out: List[Dict[str, Any]] = []
     names = {rid: r["name"] for rid, r in SA.RULES.items()}
+    names.update({T["library"]: T.get("rule_name") or T["library"] for T in d.get("tasks") or [] if T.get("library")})
     goal = (d.get("goal") or "").strip()
     short_goal = goal if len(goal) <= 110 else goal[:110].rstrip() + "…"
     br = d.get("brief") or {}
@@ -298,8 +351,44 @@ def findings(d: Dict[str, Any]) -> List[Dict[str, Any]]:
     for T in tasks:
         out += _task_findings(d, T, names)
 
+    # ---- what earlier runs taught it -------------------------------------------------------------
+    learned = d.get("learned") or []
+    if learned:
+        out.append({"id": "learned", "about": "What it learned from earlier runs", "tone": "neutral",
+                    "finding": "This run " + _join([f"{x['what']} on {x['task'].lower()}" for x in learned[:6]]) + ".",
+                    "means": " ".join(f"It {x['what']} because {x['why']}." for x in learned[:6]),
+                    "scope": "Memory changes only the order, what is skipped and how long every network trains. The rules for a "
+                             "win are the same, the conventional network gets any extra steps too, and the sealed split is never "
+                             "remembered. A design skipped here can come back: it is skipped only while it has lost twice and never won."})
+
+    # ---- rules it wrote ---------------------------------------------------------------------------
+    for b in d.get("built") or []:
+        name = b.get("name") or "a rule"
+        failed = next((g for g in b.get("gates") or [] if not g.get("pass")), None)
+        if b.get("status") == "kept":
+            out.append({"id": f"built.{b.get('id') or name}", "about": "Rules it wrote", "tone": "good",
+                        "finding": f"It wrote a new rule, {name}, and the rule passed all {len(b.get('gates') or [])} gates.",
+                        "means": "The library can now build it: a network that holds the rule for any value of its weights, which "
+                                 "beat the conventional network on the rule's own mock task, in a paired test and on the sealed split. "
+                                 "Later runs whose goals mention it test it again.",
+                        "scope": "It was tested on a mock task the agent wrote itself, as part of the rule's spec, before it wrote the "
+                                 "network; spec and task were frozen, so the network could not bend them. It has not been tried on the "
+                                 "built-in tasks or on real data."})
+        elif b.get("status") == "waiting":
+            out.append({"id": f"built.{name}", "about": "Rules it wrote", "tone": "neutral",
+                        "finding": f"{name} was read and not written: writing a rule needs a model, and none is connected.",
+                        "means": "It is queued. A later run with a model connected writes it and puts it through the gates.",
+                        "scope": "Nothing in this report's numbers used it."})
+        else:
+            out.append({"id": f"built.{name}", "about": "Rules it wrote", "tone": "caution",
+                        "finding": f"It tried to write {name}; it was not kept"
+                                   + (f": the gate “{failed['name']}” failed ({failed['why']})." if failed else f" ({b.get('why')})."),
+                        "means": "Nothing was added to the library. The gates exist to catch exactly this: a rule that is not testable, "
+                                 "a network that holds a rule by doing nothing, or code that reaches outside what it may use.",
+                        "scope": "Not kept does not mean the rule is false; it means this attempt at building it did not pass."})
+
     # ---- rules read and not built -------------------------------------------------------------
-    unbuilt = d.get("unbuilt") or []
+    unbuilt = [] if d.get("built") else [c for c in d.get("unbuilt") or [] if not c.get("in_library")]
     if unbuilt:
         out.append({"id": "unbuilt", "about": "Read, and not built", "tone": "neutral",
                     "finding": f"{len(unbuilt)} rule{'s were' if len(unbuilt) != 1 else ' was'} read that cannot be built in yet: "
@@ -321,7 +410,8 @@ def bottom_line(d: Dict[str, Any]) -> str:
     if not tasks:
         return "The run ended before anything was measured, so there is nothing to conclude from it."
     if won:
-        supports = (f"What this run supports: on {_join([T['name'].lower() for T in won])}, a network with the right rules built "
+        names_ = [f"the mock task of the new rule {T.get('rule_name', '').lower()}" if T.get("library") else T["name"].lower() for T in won]
+        supports = (f"What this run supports: on {_join(names_)}, a network with the right rules built "
                     "in is more accurate, needs less data and is far smaller than a conventional one.")
     else:
         supports = "What this run supports: on these mock tasks, building the rules in did not beat a conventional network on accuracy."
